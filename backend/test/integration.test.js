@@ -1397,7 +1397,7 @@ test("the SQL adulthood rule and age.js agree for every shared date-of-birth vec
   assert.ok(compared >= 20, "enough vectors compared: " + compared);
 });
 
-test("migrations 006 and 007 upgrade a pre-Phase-1 database without changing or losing a single existing row", async () => {
+test("the current migrations upgrade a pre-Phase-1 database without changing existing member data", async () => {
   await withScratchDatabase(async ({ pool, dir, databaseUrl }) => {
     // The schema exactly as before Phase 1: base schema + migrations 001-003.
     await pool.query(fs.readFileSync(path.join(__dirname, "../db_init.sql"), "utf8"));
@@ -1440,9 +1440,15 @@ test("migrations 006 and 007 upgrade a pre-Phase-1 database without changing or 
     const countBefore = Object.fromEntries(tables.map((t) => [t, before[t].length]));
     assert.ok(before.profiles.length === 3 && before.messages.length === 2 && before.swipes.length === 3, "the fixture data is in place");
 
-    // The upgrade: only 006 and 007 are pending; the retired 004/005 rows cause no error and no warning-induced failure.
+    // Upgrade to the current schema while retaining the retired 004/005 history.
     const applied = await db.runMigrations({ dir: MIGRATIONS_DIR, targetPool: pool, databaseUrl, env });
-    assert.deepEqual(applied, ["006_account_state.sql", "007_consents_oauth.sql"]);
+    assert.deepEqual(applied, [
+      "006_account_state.sql",
+      "007_consents_oauth.sql",
+      "008_showcase_outfit_photos.sql",
+      "009_showcase_style_photos.sql",
+      "010_showcase_gallery_photos.sql",
+    ]);
     assert.deepEqual(await db.runMigrations({ dir: MIGRATIONS_DIR, targetPool: pool, databaseUrl, env }), [], "re-running changes nothing");
 
     const after = await snapshot();
@@ -1473,7 +1479,18 @@ test("migrations 006 and 007 upgrade a pre-Phase-1 database without changing or 
     // The recorded history lists exactly the applied files plus the retired names, in order.
     assert.deepEqual(
       (await pool.query("SELECT name FROM schema_migrations ORDER BY name")).rows.map((r) => r.name),
-      ["001_indexes_and_constraints.sql", "002_account_security.sql", "003_ephemeral_media.sql", "004_remove_requested_mock_profiles.sql", "005_remove_additional_mock_profiles.sql", "006_account_state.sql", "007_consents_oauth.sql"]
+      [
+        "001_indexes_and_constraints.sql",
+        "002_account_security.sql",
+        "003_ephemeral_media.sql",
+        "004_remove_requested_mock_profiles.sql",
+        "005_remove_additional_mock_profiles.sql",
+        "006_account_state.sql",
+        "007_consents_oauth.sql",
+        "008_showcase_outfit_photos.sql",
+        "009_showcase_style_photos.sql",
+        "010_showcase_gallery_photos.sql",
+      ]
     );
   });
 });
