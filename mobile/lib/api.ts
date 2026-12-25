@@ -41,10 +41,10 @@ const NO_SESSION_PATHS = [
   "/api/auth/register",
   "/api/auth/signup",
   "/api/auth/logout",
-  "/api/auth/demo",
   "/api/auth/google",
 ];
-const isAnonymousPath = (path: string) => NO_SESSION_PATHS.some((p) => path.startsWith(p));
+const isAnonymousPath = (path: string) => NO_SESSION_PATHS.some((p) => path.startsWith(p)) ||
+  ["/api/auth/demo", "/api/auth/demo/join", "/api/auth/demo/status"].includes(path);
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -106,7 +106,7 @@ export async function authFetch(path: string, init: RequestOptions = {}): Promis
     res = await fetchOnce(url, request);
   }
 
-  if (res.status === 401 && !isAnonymousPath(path)) hooks.onUnauthorized();
+  if (res.status === 401 && !isAnonymousPath(path) && hooks.getToken() === token) hooks.onUnauthorized();
   return res;
 }
 

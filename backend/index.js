@@ -24,6 +24,8 @@ const media = require("./media");
 const onboarding = require("./onboarding");
 const oauth = require("./oauth");
 const eligibility = require("./eligibility");
+const safety = require("./safetyRoutes");
+const { activeMatch, findMatch } = require("./memberSafety");
 
 const app = express();
 const server = http.createServer(app);
@@ -137,6 +139,7 @@ app.use("/api/onboarding", onboarding.router);
 app.use("/api/profiles", profiles);
 app.use("/api/swipes", swipes);
 app.use("/api/matches", matches);
+app.use("/api/safety", safety.router);
 app.use("/api/stories", media.storiesRouter);
 
 // Root test endpoint
@@ -182,6 +185,8 @@ io.use(async (socket, next) => {
     // deleted accounts were already refused above).
     if (!eligibility.evaluate(account).eligible) return next(new Error("not_eligible"));
     socket.data.userId = userId;
+    socket.data.tv = account.token_version ?? 0;
+    socket.data.demoRoomId = account.demo_room_id;
     next();
   } catch (err) {
     next(new Error("Authentication token is invalid or expired"));
@@ -197,6 +202,7 @@ io.on("connection", (socket) => {
   // (including brand-new ones) without having to join per-match rooms. A user can
   // have several sockets (web + phone) and all of them receive every event.
   socket.join(`user:${socket.data.userId}`);
+  if (socket.data.demoRoomId) socket.join(demo.demoSocketRoom(socket.data.demoRoomId));
 
   const userId = socket.data.userId;
   const open = (socketCounts.get(userId) || 0) + 1;
@@ -208,15 +214,10 @@ io.on("connection", (socket) => {
     if (!matchId) return;
     try {
       // Re-check on every join: the account may have changed since the socket connected.
-      const account = (await session.loadSession({ id: socket.data.userId, tv: socket.data.tv })).account;
-      const result = await db.query(
-        "SELECT 1 FROM matches WHERE id = $1 AND (user_a = $2 OR user_b = $2)",
-        [matchId, socket.data.userId]
-      );
-      if (!account || !eligibility.evaluate(account).eligible) return;
-      if (result.rows.length === 0) {
-        return;
-      }
+      if (typeof matchId !== "string" || matchId.length > 255) return;
+      const { account, problem } = await session.loadSession({ id: socket.data.userId, tv: socket.data.tv });
+      if (problem || !account || !eligibility.evaluate(account).eligible) return;
+      if (!(await findMatch(db.query, matchId, socket.data.userId))) return;
       socket.join(matchId);
     } catch (err) {
       logger.error("join_room authorization check failed", err);
@@ -250,7 +251,7 @@ async function setPresence(userId, online) {
   try {
     await db.query("UPDATE profiles SET is_online = $2 WHERE id = $1", [userId, online]);
     const partners = await db.query(
-      "SELECT CASE WHEN user_a = $1 THEN user_b ELSE user_a END AS id FROM matches WHERE user_a = $1 OR user_b = $1",
+      `SELECT CASE WHEN user_a = $1 THEN user_b ELSE user_a END AS id FROM matches m WHERE (user_a = $1 OR user_b = $1) AND ${activeMatch("m")}`,
       [userId]
     );
     emitToUsers(io, partners.rows.map((r) => r.id), "status_change", { userId, is_online: online });
@@ -276,12 +277,16 @@ const startServer = async () => {
     }
   }
   try {
-    await db.query("UPDATE profiles SET is_online = false WHERE is_online AND NOT is_demo");
+    await db.query("UPDATE profiles SET is_online = false WHERE is_online");
   } catch (err) {
     logger.error("could not reset presence flags", err);
   }
-  await media.cleanupExpiredMedia(io);
-  setInterval(() => media.cleanupExpiredMedia(io).catch(err => logger.error("media expiry cleanup failed", err)), 30000).unref();
+  const cleanup = async () => {
+    await demo.cleanupExpiredRooms(io).catch(err => logger.error("Demo expiry cleanup failed", err));
+    await media.cleanupExpiredMedia(io).catch(err => logger.error("Media expiry cleanup failed", err));
+  };
+  await cleanup();
+  setInterval(cleanup, 30000).unref();
   server.listen(config.port, () => {
     logger.info("server listening", { port: config.port, production: config.isProduction });
   });

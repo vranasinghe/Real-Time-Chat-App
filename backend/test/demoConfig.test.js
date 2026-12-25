@@ -109,7 +109,7 @@ test("when the demo login is off, tokens already issued to demo accounts stop wo
   try {
     const demoToken = session.signAccessToken({ id: "demo-alex", email: "alex.demo@dateza.local", token_version: 0 }, "native");
     const realToken = session.signAccessToken({ id: "usr_real", email: "real@example.com", token_version: 0 }, "native");
-    session.setUserLookup(async (id) => (id.startsWith("demo-") ? { token_version: 0, is_demo: true } : { token_version: 0, is_demo: false }));
+    session.setUserLookup(async (id) => (id.startsWith("demo-") ? { token_version: 0, is_demo: true, demo_room_id: "room-a", demo_expires_at: new Date(Date.now() + 3600000) } : { token_version: 0, is_demo: false }));
 
     config.demoLoginEnabled = false;
     const blocked = await run(demoToken);

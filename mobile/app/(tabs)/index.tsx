@@ -14,6 +14,7 @@ import {
 } from "lucide-react-native";
 import { useAppStore, Profile, Story } from "@/lib/store";
 import { SwipeDeck } from "@/components/SwipeDeck";
+import { DiscoveryFilterDialog } from "@/components/DiscoveryFilterDialog";
 import { ProfileDetailsModal } from "@/components/ProfileDetailsModal";
 import { StoryVideo } from "@/components/StoryVideo";
 import { isMediaActive } from "@/lib/media";
@@ -38,6 +39,7 @@ const PRESET_VIDEOS = [
 export default function DiscoveryScreen() {
   const { 
     user, 
+    isDemo,
     profiles, 
     swipes, 
     recordSwipe, 
@@ -51,6 +53,7 @@ export default function DiscoveryScreen() {
   } = useAppStore();
 
   const [unreadNotifications, setUnreadNotifications] = useState(true);
+  const [showFilters, setShowFilters] = useState(false);
   const [icebreakerModalVisible, setIcebreakerModalVisible] = useState(false);
   const [icebreakerText, setIcebreakerText] = useState("");
   const [selectedProfileForIcebreaker, setSelectedProfileForIcebreaker] = useState<Profile | null>(null);
@@ -407,9 +410,11 @@ export default function DiscoveryScreen() {
             onMessagePress={handleMessagePress}
             onViewProfile={setViewedProfile}
             onReset={resetSwipes}
+            onFilters={!isDemo ? () => setShowFilters(true) : undefined}
           />
         </View>
 
+        {showFilters && <DiscoveryFilterDialog onClose={() => setShowFilters(false)} />}
         {/* Icebreaker Modal */}
         <ProfileDetailsModal
           profile={viewedProfile}

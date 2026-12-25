@@ -11,15 +11,16 @@ import { DEMO_USER, DEMO_PROFILES, DEMO_LIKES_YOU } from "./demoData";
 import { BACKEND_URL, CONFIG_ERROR, IS_WEB, resolveMediaUrl } from "./config";
 import { ApiError, apiJson, authFetch, configureApi, fetchSocketTicket } from "./api";
 import { clearToken, loadToken, peekTabToken, saveToken } from "./tokenStore";
+import { filterQuery, type DiscoveryFilters } from "./discovery";
 import { isMediaActive, MEDIA_LIFETIME_MS, uploadEphemeralMedia } from "./media";
 
 export { resolveMediaUrl };
 
 import type {
-  Profile, Swipe, Match, Message, MessageStatus, LiveDemoPersona, LiveDemoStatus, ThreadState, Story,
+  Profile, Swipe, Match, Message, MessageStatus, LiveDemoPersona, LiveDemoStatus, LiveDemoRoom, ThreadState, Story,
 } from "./types";
 export type {
-  Profile, Swipe, Match, Message, MessageStatus, LiveDemoPersona, LiveDemoStatus, ThreadState, Story,
+  Profile, Swipe, Match, Message, MessageStatus, LiveDemoPersona, LiveDemoStatus, LiveDemoRoom, ThreadState, Story,
 };
 
 // Applies resolveMediaUrl to a profile's photos (null/undefined pass through)
@@ -70,6 +71,8 @@ const newerOf = (a: Message | null | undefined, b: Message | null | undefined) =
 };
 
 // Highest read pointer we've already sent per match, so we don't spam the server
+let connectionRevision = 0;
+let discoveryRequest = 0;
 const lastReadSent: Record<string, number> = {};
 
 
@@ -100,7 +103,8 @@ interface AppState {
 
   // Actions
   initializeStore: () => Promise<void>;
-  fetchDiscoveryProfiles: () => Promise<void>;
+  fetchDiscoveryProfiles: (throwOnError?: boolean) => Promise<void>;
+  demoDiscoveryFilters: DiscoveryFilters | null;
   fetchMatches: () => Promise<void>;
   fetchLikesYou: () => Promise<void>;
   signIn: (email: string, pass: string) => Promise<boolean>;
@@ -110,7 +114,11 @@ interface AppState {
   signInWithGoogle: () => Promise<boolean>;
   enterDemoMode: () => Promise<void>;
   getLiveDemoStatus: () => Promise<LiveDemoStatus>;
-  signInLiveDemo: (persona: string) => Promise<void>;
+  signInLiveDemo: (persona: string) => Promise<LiveDemoRoom>;
+  joinLiveDemo: (invite: string) => Promise<LiveDemoRoom>;
+  resetLiveDemo: () => Promise<LiveDemoRoom>;
+  expireLiveDemo: () => Promise<void>;
+  demoEnded: boolean;
   uploadPhoto: (asset: { uri: string; base64?: string | null }) => Promise<string>;
   completeSetup: (profileData: Partial<Profile>) => Promise<void>;
   signOut: () => Promise<void>;
@@ -123,6 +131,8 @@ interface AppState {
   resetSwipes: () => void;
 
   // Chat Actions
+  closedMatches: string[];
+  removeConnection: (matchId?: string, userId?: string) => void;
   sendMessage: (matchId: string, body: string, kind?: "text" | "image" | "location", expiresAt?: string) => Promise<void>;
   retryMessage: (clientId: string) => Promise<void>;
   receiveMessage: (message: Message) => void;
@@ -185,6 +195,7 @@ function disconnectSocket() {
 
 function resetRealtime() {
   disconnectSocket();
+  connectionRevision++;
   Object.keys(lastReadSent).forEach((k) => delete lastReadSent[k]);
 }
 
@@ -202,11 +213,13 @@ async function clearSessionLocal() {
     profileSetupComplete: false,
     activeMatch: null,
     threads: {},
+    closedMatches: [],
     activeThreadId: null,
     messages: [],
     matches: [],
     swipes: [],
     profiles: [],
+    demoDiscoveryFilters: null,
     likesYou: [],
     stories: [],
   });
@@ -233,15 +246,18 @@ async function establishSession(data: { token?: string; user: Profile }, profile
     isDemo: false,
     token,
     user: withMedia(data.user),
+    demoEnded: false,
     session: true,
     profileSetupComplete,
     activeMatch: null,
     threads: {},
+    closedMatches: [],
     activeThreadId: null,
     swipes: [],
     matches: [],
     messages: [],
     profiles: [],
+    demoDiscoveryFilters: null,
     likesYou: [],
     stories: [],
   });
@@ -259,11 +275,29 @@ function runExclusiveAuth<T>(task: () => Promise<T>): Promise<T> {
   return run;
 }
 
+function establishLiveDemo(path: string, payload?: Record<string, string>) {
+  if (authInFlight) return Promise.reject(new Error("Another sign-in is already in progress."));
+  return runExclusiveAuth(async () => {
+    const data = await apiJson<{ token: string; user: Profile; room: LiveDemoRoom }>(path, {
+      method: "POST",
+      body: payload ? JSON.stringify(payload) : undefined,
+    });
+    await establishSession(data, isEligible(data.user));
+    const store = useAppStore.getState();
+    await store.fetchMatches();
+    void store.fetchDiscoveryProfiles();
+    void store.fetchLikesYou();
+    return data.room;
+  });
+}
+
 // Confirms the stored session with the backend. A rejected session is cleared; a
 // server that is unreachable keeps the saved session so the app still opens offline.
 async function verifySession() {
+  const revision = connectionRevision;
   try {
     const profile = await apiJson<Profile>("/api/auth/me", { retry: true });
+    if (revision !== connectionRevision) return;
     useAppStore.setState({
       user: withMedia(profile),
       profileSetupComplete: isEligible(profile),
@@ -274,6 +308,7 @@ async function verifySession() {
       await Promise.all([store.fetchMatches(), store.fetchDiscoveryProfiles(), store.fetchLikesYou(), store.fetchStories()]);
     }
   } catch (e) {
+    if (revision !== connectionRevision) return;
     if (e instanceof ApiError && e.kind === "http" && (e.status === 401 || e.status === 404)) {
       await clearSessionLocal();
     } else {
@@ -292,8 +327,10 @@ export const useAppStore = create<AppState>()(
       profileSetupComplete: false,
       isDemo: false,
       isInitialized: false,
+      demoEnded: false,
       socketConnected: false,
       profiles: [],
+      demoDiscoveryFilters: null,
       likesYou: [],
       swipes: [],
       matches: [],
@@ -301,6 +338,7 @@ export const useAppStore = create<AppState>()(
       stories: [],
       activeMatch: null,
       threads: {},
+      closedMatches: [],
       activeThreadId: null,
 
       initializeStore: async () => {
@@ -316,7 +354,7 @@ export const useAppStore = create<AppState>()(
         }));
 
         // The offline demo was explicitly chosen and never talks to the backend.
-        if (get().isDemo) {
+        if (get().isDemo && !peekTabToken()) {
           set({ profiles: DEMO_PROFILES, likesYou: DEMO_LIKES_YOU, isInitialized: true });
           return;
         }
@@ -336,10 +374,15 @@ export const useAppStore = create<AppState>()(
           set({ token: await loadToken() });
         }
 
+        const cachedDemo = get().user?.is_demo || get().user?.id.startsWith("demo-");
+        if (cachedDemo || (IS_WEB && get().token)) {
+          // Migrate away from the old shared cache. A private demo is always
+          // loaded from its credential, never from another tab's persistence.
+          set({ user: null, session: false, profileSetupComplete: false, matches: [], messages: [],
+            swipes: [], stories: [], likesYou: [], profiles: [] });
+        }
         const { session, token } = get();
-        if (!session && IS_WEB && token) {
-          // The saved state is shared by every tab, so another tab may have signed out.
-          // This tab still has its own demo session: restore it before showing anything.
+        if (!session && token) {
           set({ session: true, isDemo: false });
           await verifySession();
           set({ isInitialized: true });
@@ -359,7 +402,7 @@ export const useAppStore = create<AppState>()(
         if (get().session) void verifySession();
       },
 
-      fetchDiscoveryProfiles: async () => {
+      fetchDiscoveryProfiles: async (throwOnError = false) => {
         const { isDemo } = get();
         const isLive = isLiveSession(get());
         if (isDemo) {
@@ -371,16 +414,18 @@ export const useAppStore = create<AppState>()(
           return;
         }
 
+        const revision = connectionRevision;
+        const request = ++discoveryRequest;
+        const { demoDiscoveryFilters, user } = get();
+        const query = demoDiscoveryFilters && user?.is_demo ? `?${filterQuery(demoDiscoveryFilters)}` : "";
         try {
-          const res = await authFetch(`/api/profiles/discovery`, {
-          });
-          const data = await res.json();
-          if (res.ok) {
-            set({ profiles: (data as Profile[]).map(withMedia) });
+          const profiles = await apiJson<Profile[]>(`/api/profiles/discovery${query}`);
+          if (revision === connectionRevision && request === discoveryRequest && get().user?.id === user?.id) {
+            set({ profiles: profiles.map(withMedia) });
           }
         } catch (e) {
-          console.error("Failed to fetch discovery profiles from Express:", e);
-          set({ profiles: [] });
+          if (throwOnError) throw e;
+          console.error("Failed to fetch discovery profiles:", e);
         }
       },
 
@@ -396,11 +441,12 @@ export const useAppStore = create<AppState>()(
           return;
         }
 
+        const revision = connectionRevision;
         try {
           const res = await authFetch(`/api/profiles/likes-you`, {
           });
           const data = await res.json();
-          if (res.ok) {
+          if (res.ok && revision === connectionRevision) {
             set({ likesYou: (data as Profile[]).map(withMedia) });
           }
         } catch (e) {
@@ -414,14 +460,20 @@ export const useAppStore = create<AppState>()(
 
         // One request: matches + other user + last message + unread count.
         // Thread messages are loaded page by page when a chat is opened (loadThread).
+        const revision = connectionRevision;
         try {
           const res = await authFetch(`/api/matches/conversations`, {
           });
-          if (res.ok) {
+          if (res.ok && revision === connectionRevision) {
             const matchesData: Match[] = await res.json();
-            const { activeThreadId } = get();
+            if (revision !== connectionRevision) return;
+            const visibleIds = new Set(matchesData.map(match => match.id));
+            for (const match of get().matches) {
+              if (!visibleIds.has(match.id)) get().removeConnection(match.id, match.other_user?.id);
+            }
+            const { activeThreadId, closedMatches } = get();
             set({
-              matches: matchesData.map((m) =>
+              matches: matchesData.filter(match => !closedMatches.includes(match.id)).map((m) =>
                 // The open thread is being read right now
                 ({
                   ...m,
@@ -525,27 +577,18 @@ export const useAppStore = create<AppState>()(
         });
       },
 
-      // Live demo: shared, pre-matched accounts on the real backend, so two devices
-      // can chat in real time without signing up.
       getLiveDemoStatus: async () => {
         if (CONFIG_ERROR) return { enabled: false, personas: [] };
         return apiJson<LiveDemoStatus>("/api/auth/demo/status", { retry: true });
       },
 
-      signInLiveDemo: async (persona) => {
-        await runExclusiveAuth(async () => {
-          const data = await apiJson<{ token?: string; user: Profile }>("/api/auth/demo", {
-            method: "POST",
-            body: JSON.stringify({ persona }),
-          });
-          await establishSession(data, isEligible(data.user));
-          if (isEligible(data.user)) {
-            await get().fetchMatches();
-            get().fetchDiscoveryProfiles();
-            get().fetchLikesYou();
-          }
-          return true;
-        });
+      signInLiveDemo: persona => establishLiveDemo("/api/auth/demo", { persona }),
+      joinLiveDemo: invite => establishLiveDemo("/api/auth/demo/join", { invite }),
+      resetLiveDemo: () => establishLiveDemo("/api/auth/demo/reset"),
+      expireLiveDemo: async () => {
+        if (!get().user?.is_demo || authInFlight) return;
+        await clearSessionLocal();
+        set({ demoEnded: true });
       },
 
       // Uploads a picked photo to the backend, which stores it in the database.
@@ -840,7 +883,28 @@ export const useAppStore = create<AppState>()(
       // Single entry point for every message: optimistic, HTTP response, socket push, mock reply.
       // De-duplicates by server id or client_id, keeps the chat list's last message and
       // unread count in sync.
+      removeConnection: (matchId, userId) => {
+        connectionRevision++;
+        if (matchId) delete lastReadSent[matchId];
+        set((state) => {
+          const threads = { ...state.threads };
+          if (matchId) delete threads[matchId];
+          return {
+            threads,
+            closedMatches: matchId && !state.closedMatches.includes(matchId) ? [...state.closedMatches, matchId] : state.closedMatches,
+            matches: state.matches.filter(match => match.id !== matchId),
+            messages: state.messages.filter(message => message.match_id !== matchId),
+            activeMatch: state.activeMatch?.match.id === matchId ? null : state.activeMatch,
+            activeThreadId: state.activeThreadId === matchId ? null : state.activeThreadId,
+            profiles: state.profiles.filter(profile => profile.id !== userId),
+            likesYou: state.likesYou.filter(profile => profile.id !== userId),
+            stories: state.stories.filter(story => story.user_id !== userId),
+          };
+        });
+      },
+
       receiveMessage: (message) => {
+        if (get().closedMatches.includes(message.match_id)) return;
         set((state) => {
           const me = state.user?.id;
           const idx = state.messages.findIndex((m) => sameMessage(m, message));
@@ -884,6 +948,8 @@ export const useAppStore = create<AppState>()(
       // Loads the newest page of a thread and merges it with what we have locally
       loadThread: async (matchId) => {
         const { threads } = get();
+        if (get().closedMatches.includes(matchId)) return;
+        const accountId = get().user?.id;
         const isLive = isLiveSession(get());
         if (!isLive) {
           set({ threads: { ...threads, [matchId]: { loaded: true, loading: false, hasMore: false } } });
@@ -898,8 +964,14 @@ export const useAppStore = create<AppState>()(
           const res = await authFetch(
             `/api/matches/${matchId}/messages?limit=${THREAD_PAGE_SIZE}`
           );
+          if (get().user?.id !== accountId) return;
+          if (res.status === 403 || res.status === 404) {
+            get().removeConnection(matchId);
+            return;
+          }
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const page: Message[] = await res.json();
+          if (get().user?.id !== accountId || get().closedMatches.includes(matchId)) return;
 
           set((s) => {
             // Keep unconfirmed local messages; replace server messages for this thread
@@ -920,6 +992,7 @@ export const useAppStore = create<AppState>()(
             };
           });
         } catch (e) {
+          if (get().user?.id !== accountId) return;
           console.error("Failed to load thread:", e);
           set((s) => ({ threads: { ...s.threads, [matchId]: { loaded: true, loading: false, hasMore: s.threads[matchId]?.hasMore ?? false } } }));
         }
@@ -927,6 +1000,8 @@ export const useAppStore = create<AppState>()(
 
       loadOlderMessages: async (matchId) => {
         const { threads, messages } = get();
+        if (get().closedMatches.includes(matchId)) return;
+        const accountId = get().user?.id;
         const isLive = isLiveSession(get());
         const thread = threads[matchId];
         if (!isLive || !thread?.hasMore || thread.loading) return;
@@ -941,13 +1016,20 @@ export const useAppStore = create<AppState>()(
           const res = await authFetch(
             `/api/matches/${matchId}/messages?limit=${THREAD_PAGE_SIZE}&before=${oldest}`
           );
+          if (get().user?.id !== accountId) return;
+          if (res.status === 403 || res.status === 404) {
+            get().removeConnection(matchId);
+            return;
+          }
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const page: Message[] = await res.json();
+          if (get().user?.id !== accountId || get().closedMatches.includes(matchId)) return;
           set((s) => ({
             messages: [...page.filter((p) => !s.messages.some((m) => sameMessage(m, p))), ...s.messages],
             threads: { ...s.threads, [matchId]: { loaded: true, loading: false, hasMore: page.length === THREAD_PAGE_SIZE } },
           }));
         } catch (e) {
+          if (get().user?.id !== accountId) return;
           console.error("Failed to load older messages:", e);
           set((s) => ({ threads: { ...s.threads, [matchId]: { ...thread, loading: false } } }));
         }
@@ -1015,12 +1097,24 @@ export const useAppStore = create<AppState>()(
           conn.on("connect", () => {
             set({ socketConnected: true });
             get().fetchMatches();
+            void get().fetchDiscoveryProfiles();
+            void get().fetchLikesYou();
             void get().fetchStories();
             const open = get().activeThreadId;
             if (open) get().loadThread(open);
           });
 
-          conn.on("disconnect", () => set({ socketConnected: false }));
+          conn.on("disconnect", reason => {
+            set({ socketConnected: false });
+            if (reason === "io server disconnect") void get().expireLiveDemo();
+          });
+          conn.on("demo_ended", () => { void get().expireLiveDemo(); });
+          conn.on("connection_removed", ({ match_id }: { match_id: string | null }) => {
+            const state = get();
+            const target = state.matches.find(match => match.id === match_id)?.other_user?.id;
+            state.removeConnection(match_id ?? undefined, target);
+            void Promise.all([state.fetchMatches(), state.fetchDiscoveryProfiles(), state.fetchLikesYou(), state.fetchStories()]);
+          });
           conn.on("stories_changed", () => { void get().fetchStories(); });
           conn.on("media_expired", (event: { match_id: string }) => {
             get().expireMedia();
@@ -1029,6 +1123,7 @@ export const useAppStore = create<AppState>()(
           });
 
           conn.on("new_message", (message: Message) => {
+            if (conn !== socketConnection) return;
             get().receiveMessage(message);
             // Reading the thread right now: tell the sender it's been seen
             if (get().activeThreadId === message.match_id) {
@@ -1084,9 +1179,10 @@ export const useAppStore = create<AppState>()(
         get().expireMedia();
         if (!isLiveSession(get())) return;
         const accountId = get().user?.id;
+        const revision = connectionRevision;
         try {
           const stories = await apiJson<Story[]>("/api/stories");
-          if (get().user?.id === accountId && isLiveSession(get())) set({ stories: stories.filter(story => isMediaActive(story)).map(story => ({ ...story, user_avatar: resolveMediaUrl(story.user_avatar) })) });
+          if (revision === connectionRevision && get().user?.id === accountId && isLiveSession(get())) set({ stories: stories.filter(story => isMediaActive(story)).map(story => ({ ...story, user_avatar: resolveMediaUrl(story.user_avatar) })) });
         } catch (error) { console.warn("Could not refresh statuses", error); }
       },
 
@@ -1127,8 +1223,16 @@ export const useAppStore = create<AppState>()(
     {
       name: "dateza-app-storage",
       storage: createJSONStorage(() => AsyncStorage),
+      merge: (saved, current) => {
+        const cached = saved as Partial<AppState> | undefined;
+        if (cached?.user?.is_demo || cached?.user?.id.startsWith("demo-") || peekTabToken()) return current;
+        return { ...current, ...cached };
+      },
       // Prevent trying to serialize the live socket connection reference
-      partialize: (state) => ({
+      partialize: (state) => state.user?.is_demo ? {
+        user: null, session: false, profileSetupComplete: false, isDemo: false,
+        swipes: [], matches: [], messages: [], stories: [],
+      } : ({
         user: state.user,
         session: state.session,
         profileSetupComplete: state.profileSetupComplete,
@@ -1149,7 +1253,9 @@ configureApi({
   getToken: () => useAppStore.getState().token ?? peekTabToken(),
   // The server rejected our session (expired / revoked): drop it and show the sign-in flow
   onUnauthorized: () => {
-    if (isLiveSession(useAppStore.getState())) void clearSessionLocal();
+    const state = useAppStore.getState();
+    if (state.user?.is_demo) void state.expireLiveDemo();
+    else if (isLiveSession(state)) void clearSessionLocal();
   },
 });
 
@@ -1176,7 +1282,8 @@ async function postMessage(msg: Message): Promise<void> {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `Send failed (${res.status})`);
-    useAppStore.getState().receiveMessage({ ...data, status: "sent" });
+    const state = useAppStore.getState();
+    if (state.user?.id === msg.sender_id) state.receiveMessage({ ...data, status: "sent" });
   } catch (e) {
     console.error("Send message failed:", e);
     markFailed();

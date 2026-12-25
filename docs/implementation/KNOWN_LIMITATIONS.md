@@ -6,17 +6,17 @@ Status after Phase 0 (2026-11-22). Each item is something verified in the reposi
 
 Fixed in Phase 1 and no longer limitations: age/eligibility gating (REST and sockets), invented onboarding data, unenforced e-mail verification, Google sign-in token in the URL, the placeholder policy's fictional date.
 
-- **No blocking, reporting, unmatch, moderation or admin tools**, and nothing calls `accountStatus.setAccountStatus` yet. Suspended or banned members cannot sign in and have **no appeal channel**. Planned: Phase 2.
+- **Member safety actions are available** from profile details and chat. Block is mutual in discovery, likes, status and chat access. Unmatch closes the conversation for both participants and prevents a later rematch. An unblock screen and a rematch flow are pending.
+- **Reports are stored for review.** Authorized database operators can find pending member reports in `user_reports` using `is_demo = false AND reviewed_at IS NULL`. A moderator dashboard, report disposition workflow, evidence retention job and appeal channel are pending. Evidence captures profile text and the selected message record. Expiring attachment bytes follow the existing media lifecycle.
 - **Age is self-declared.** A minor can type an adult date. Layers that reduce this are in `SECURITY_CHECKLIST.md` §7; identity/age verification is Phase 10.
 - **Sockets stay open** if a member's eligibility is lost by a direct database edit (only `setAccountStatus` closes them). Planned: Phase 2.
 - **Apple Sign In is missing** (BLOCKED, needs an Apple developer account). It is required on iOS if Google sign-in is offered. The Facebook/Apple placeholder buttons were removed.
 - **Google sign-in on the web app is not available** (the app says so); the server supports it. The native flow has not been run on a device or against real Google.
 - **Real e-mail delivery (Resend) is untested.** Production now refuses to start without `RESEND_API_KEY` and `MAIL_FROM` — the next production deploy needs them.
 - **Policy texts are drafts** (version label `draft-1`, no effective date) and need legal review; no re-acceptance flow, no deletion, no data export. Planned: Phase 6.
-- Real, consented distance and discovery filters are not built (P3). The "New" chip in Explore still does not filter. Stored legacy coordinates are not exposed but not cleared.
+- Discovery supports age range, city, spoken language and relationship intention. City is an optional self-declared label and matches case-insensitively. Spelling variants are not resolved. Distance and GPS search are pending. Stored legacy coordinates are not exposed.
 - Uploaded images are not re-encoded (EXIF/GPS survives) and there is **no content moderation of any kind**; profile images are public by id; stories are visible to every eligible member. Planned: Phase 7.
 - Matches carry an `expires_at` that nothing enforces (effectively permanent, matching decision Q1). Planned: Phase 2/4.
-- The match percentage can exceed 100 % (shared interests × 20). Planned: P3-02.
 - Notifications are built on the client from stored data; no push, no persistence. Planned: Phase 5.
 - Chat messages are cached in plaintext AsyncStorage (Phase 4). The edit-profile screen still pre-selects "male/female" when a value is empty (Phase 3).
 - Manual e2e scripts `backend/test/chat.e2e.js` / `images.e2e.js` now use the real sign-up + onboarding API. They need a server with `REQUIRE_EMAIL_VERIFICATION=false` (development only); `npm run test:e2e` starts one on a throwaway database. They are not part of CI.
@@ -39,11 +39,12 @@ Existing `location`-kind chat messages (if any exist in a database) still render
 
 ## C. Demo and fixture isolation
 
-- The 16 showcase profiles and the three older mock profiles are seeded **only into a local, non-production database** (Phase 0 guard). On such a database they have `is_demo = false`, so a developer's test account sees them in discovery as if they were members. Setting `is_demo = true` on them is **not** a safe fix: `backend/demo.js` deletes every `is_demo` profile that is not one of the two live-demo personas. Proper isolation needs an explicit fixture flag (schema change, Phase 1/3). Their ids (`seed-showcase-*`), reserved e-mail domain (`@dateza.local`), random unusable passwords and bundled photo paths are asserted by `backend/test/showcase.test.js`.
+- Development showcase fixtures and the three older mock profiles are seeded only into local, non-production databases. They appear in discovery for local development accounts. Live demos use separate, room-scoped copies.
 - The offline demo in the app uses its own ids (`demo-showcase-*`) and never talks to the backend.
 - `backend/public/profiles/tessa.png` is an **orphan**: it exists only in the backend folder and no catalog entry references it. It was kept (nothing is deleted without approval); `showcase.test.js` lists it in `KNOWN_ORPHAN_PHOTOS` and fails if the situation changes. Recommended: either add a "tessa" catalog entry plus `mobile/assets/profiles/tessa.png` and a loader line (an owner decision about a new fictional person and an AI-generated photo), or delete the file after approval.
 - The mock-profile seeder still creates three accounts with the known password `password123` on local databases (`backend/db.js`, `seedMockProfiles`); acceptable only because it is now refused on hosted databases. Planned: P9-01 (explicit `SEED_DEV_DATA`).
-- The production blueprint now sets `DEMO_LOGIN_ENABLED: "false"` and the backend ignores `DEMO_LOGIN_ENABLED=true` in production unless `DEMO_ENVIRONMENT=isolated` (Release Gate A, P1-00b) — **in the working tree only; not deployed**, so a live service keeps whatever it runs now until the owner deploys. Whether fake profiles or demo rows exist in the live database is **unknown**; see `PRODUCTION_CLEANUP_RUNBOOK.md`. The two demo accounts, if present in a database, are left in place.
+- New live demos use private, expiring rooms with one-use guest links. Legacy shared demo credentials are refused. Historical rows are left in place for the operator to review using the production cleanup runbook. Expired rooms are purged on startup and during the backend cleanup cycle, so physical deletion can wait until a sleeping service wakes up.
+
 
 ## D. Migrations 004 and 005
 

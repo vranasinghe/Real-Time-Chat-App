@@ -42,7 +42,7 @@ export default function SignInScreen() {
   const getLiveDemoStatus = useAppStore((state) => state.getLiveDemoStatus);
   const signInLiveDemo = useAppStore((state) => state.signInLiveDemo);
 
-  // Two shared demo accounts (male / female) so anyone can try the whole app.
+  // Either persona can host a private demo.
   // Hidden automatically when the server has demo login turned off or is unreachable.
   const [demoPersonas, setDemoPersonas] = useState<LiveDemoPersona[]>([]);
   const [demoLoading, setDemoLoading] = useState<string | null>(null);
@@ -61,7 +61,7 @@ export default function SignInScreen() {
     setDemoLoading(key);
     try {
       await signInLiveDemo(key);
-      router.replace(useAppStore.getState().profileSetupComplete ? "/(tabs)" : "/profile-setup");
+      router.replace("/live-demo");
     } catch (e: any) {
       setError(e?.message || "Demo sign-in failed. Please try again.");
       setDemoLoading(null);
@@ -233,7 +233,7 @@ export default function SignInScreen() {
                 })}
               </View>
               <Text className="text-text-secondary font-sans text-[12px] text-center mt-3 leading-5">
-                Public shared accounts: swipe fictional profiles, chat, send photos and post statuses. Other visitors can see demo activity. Do not share private information.
+                Start a private demo, then invite a second device to try live chat. Use sample information only.
               </Text>
             </View>
           )}

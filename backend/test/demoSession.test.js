@@ -11,28 +11,37 @@ const assert = require("node:assert/strict");
 const express = require("express");
 
 const db = require("../db");
-const images = require("../images");
 const config = require("../config");
 const session = require("../session");
 
 config.demoLoginEnabled = true;
-images.storeImage = async () => ({ url: "/api/images/demo" });
-db.query = async (sql, params) => {
-  if (/SELECT \* FROM profiles WHERE id/.test(sql)) {
-    return {
-      rows: [{
-        id: params[0], email: `${params[0]}@dateza.local`, password: "x", token_version: 0, is_demo: true,
-        status: "active", birthdate: "1998-03-12", email_verified_at: new Date(), profile_completed_at: new Date(),
-      }],
-    };
+const rooms = new Map();
+db.withTransaction = async run => run(async (sql, params) => {
+  if (sql.includes("INSERT INTO demo_rooms")) {
+    const [id, host_persona] = params;
+    const room = { id, host_persona, expires_at: new Date(Date.now() + 3600000) };
+    rooms.set(id, room);
+    return { rows: [room] };
+  }
+  if (sql.includes("SELECT p.*, r.expires_at")) {
+    const id = params[0];
+    const room = [...rooms.values()].find(room => id.startsWith(`demo-${room.id}-`));
+    return { rows: [{
+      id, demo_room_id: room.id, demo_persona: room.host_persona, demo_expires_at: room.expires_at,
+      email: `${id}@dateza.local`, password: "x", token_version: 0, is_demo: true,
+      status: "active", birthdate: "1998-03-12", email_verified_at: new Date(), profile_completed_at: new Date(),
+    }] };
   }
   return { rows: [] };
-};
-require("../showcaseProfiles").seedShowcaseProfiles = async () => {};
-session.setUserLookup(async (id) => ({
-  token_version: 0, is_demo: true, status: "active", birthdate: "1998-03-12",
-  email_verified_at: new Date(), profile_completed_at: new Date(), id,
-}));
+});
+session.setUserLookup(async id => {
+  const room = [...rooms.values()].find(room => id.startsWith(`demo-${room.id}-`));
+  return room ? {
+    token_version: 0, is_demo: true, status: "active", birthdate: "1998-03-12",
+    email_verified_at: new Date(), profile_completed_at: new Date(), id,
+    demo_room_id: room.id, demo_expires_at: room.expires_at,
+  } : null;
+});
 
 const demo = require("../demo");
 const auth = require("../auth");
@@ -61,20 +70,21 @@ test("web demo login returns a per-tab token and sets no shared cookie", async (
     const body = await r.json();
     assert.equal(typeof body.token, "string");
     assert.equal(body.user.password, undefined);
-    return body.token;
+    return body;
   };
   const alex = await login("alex");
   const elena = await login("elena");
 
   // Same browser: whatever cookie is present, each tab's bearer token decides who it is.
-  const elenaCookie = `${config.cookie.name}=${encodeURIComponent(elena)}`;
+  const elenaCookie = `${config.cookie.name}=${encodeURIComponent(elena.token)}`;
   const who = async (token) =>
     (await (await fetch(`${base}/whoami`, { headers: { Authorization: `Bearer ${token}`, Cookie: elenaCookie } })).json()).id;
-  assert.equal(await who(alex), "demo-alex");
-  assert.equal(await who(elena), "demo-elena");
+  assert.equal(await who(alex.token), alex.user.id);
+  assert.notEqual(alex.user.demo_room_id, elena.user.demo_room_id);
+  assert.equal(await who(elena.token), elena.user.id);
 
   // Signing a demo tab out must not clear a real member's cookie in the same browser.
-  const out = await fetch(`${base}/api/auth/logout`, { method: "POST", headers: { ...webHeaders, Authorization: `Bearer ${alex}` } });
+  const out = await fetch(`${base}/api/auth/logout`, { method: "POST", headers: { ...webHeaders, Authorization: `Bearer ${alex.token}` } });
   assert.equal(out.status, 200);
   assert.equal(out.headers.get("set-cookie"), null);
 });

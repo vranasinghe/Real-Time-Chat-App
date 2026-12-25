@@ -1,198 +1,222 @@
-// One-tap "Live Demo" login.
-//
-// Two built-in accounts (Alex and Elena) are already matched with each other, so
-// two devices can start chatting in real time without signing up: device 1 picks
-// Alex, device 2 picks Elena.
-//
-// Off unless DEMO_LOGIN_ENABLED=true, including production. Demo accounts:
-//   - have an unusable random password (only this endpoint can log into them)
-//   - are flagged is_demo and never shown to real users in discovery
-//   - have their chat history trimmed to the last DEMO_RETENTION_HOURS (default 24)
-
 const express = require("express");
-const crypto = require("crypto");
-const bcrypt = require("bcryptjs");
-const fs = require("fs");
-const path = require("path");
+const { randomBytes, randomUUID, createHash } = require("node:crypto");
+const rateLimit = require("express-rate-limit");
 const db = require("./db");
 const config = require("./config");
 const logger = require("./logger");
 const session = require("./session");
 const eligibility = require("./eligibility");
-const { storeImage } = require("./images");
+const { disconnectUser, emitToUsers } = require("./realtime");
+const catalogue = require("./data/showcase-profiles.json");
 
 const router = express.Router();
+const invites = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: Number(process.env.DEMO_RATE_LIMIT) || 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many demo requests. Try again later." },
+});
 
 const PERSONAS = {
-  alex: {
-    id: "demo-alex",
-    email: "alex.demo@dateza.local",
-    name: "Alex (Demo)",
-    birthdate: "1998-03-12",
-    gender: "male",
-    looking_for: "everyone",
-    bio: "Live demo account. Open the app on a second device as Elena and say hi!",
-    height_cm: 180,
-    interests: ["Music", "Travel", "Coffee", "Hiking"],
-    photoFile: "demo/alex.jpg",
-  },
-  elena: {
-    id: "demo-elena",
-    email: "elena.demo@dateza.local",
-    name: "Elena (Demo)",
-    birthdate: "2000-08-15",
-    gender: "female",
-    looking_for: "everyone",
-    bio: "Live demo account. Open the app on a second device as Alex and say hi!",
-    height_cm: 168,
-    interests: ["Art", "Coffee", "Photography", "Travel"],
-    photoFile: "demo/elena.webp",
-  },
+  alex: { name: "Alex (Demo)", birthdate: "1998-03-12", gender: "male", photo: "/public/demo/alex.jpg" },
+  elena: { name: "Elena (Demo)", birthdate: "2000-08-15", gender: "female", photo: "/public/demo/elena.webp" },
+};
+const sampleDetails = {
+  maya: ["Colombo", ["si", "en"], "long_term"],
+  isla: ["Kandy", ["en"], "figuring_out"],
+  hana: ["Colombo", ["ta", "en"], "friendship"],
+  felix: ["Colombo", ["en"], "short_term"],
 };
 
-const DEMO_IDS = Object.values(PERSONAS).map((p) => p.id);
-
-// Demo photos ship as files in backend/public/ and are stored in the database
-// (images table) on first use. Returns "/api/images/<id>".
-const demoPhotoCache = new Map();
-async function demoPhotoUrl(persona) {
-  if (demoPhotoCache.has(persona.photoFile)) return demoPhotoCache.get(persona.photoFile);
-  const bytes = fs.readFileSync(path.join(__dirname, "public", persona.photoFile));
-  const { url } = await storeImage(bytes, { source: `file:public/${persona.photoFile}` });
-  demoPhotoCache.set(persona.photoFile, url);
-  return url;
-}
-
-// Full URL for the picker screen, built from how the client reached us
-// (or PUBLIC_BASE_URL if set)
-function baseUrl(req) {
-  if (process.env.PUBLIC_BASE_URL) return process.env.PUBLIC_BASE_URL.replace(/\/$/, "");
-  const proto = (req.get("x-forwarded-proto") || req.protocol).split(",")[0].trim();
-  return `${proto}://${req.get("host")}`;
-}
-
-const isEnabled = () => config.demoLoginEnabled;
-
-const retentionHours = () => {
-  const h = parseInt(process.env.DEMO_RETENTION_HOURS, 10);
-  return Number.isInteger(h) && h > 0 ? h : 24;
+const otherPersona = role => role === "alex" ? "elena" : "alex";
+const personaId = (room, role) => `demo-${room}-${role}`;
+const matchId = room => `demo-match-${room}`;
+const demoSocketRoom = room => `live-demo:${room}`;
+const digest = code => createHash("sha256").update(code).digest("hex");
+const validInvite = code => typeof code === "string" && /^[A-Za-z0-9_-]{43}$/.test(code);
+const roomHours = () => {
+  const value = Number(process.env.DEMO_RETENTION_HOURS ?? 24);
+  return Number.isInteger(value) && value >= 1 && value <= 168 ? value : 24;
 };
+const unavailable = res => res.status(410).json({ code: "demo_unavailable", error: "This demo or invite has expired, was used, or was replaced. Ask the host for a new link." });
+const hostOnly = res => res.status(403).json({ error: "Only the demo host can invite a device or reset the room." });
 
-// Creates the demo accounts if needed, keeps their profile in sync with PERSONAS,
-// removes retired demo accounts and makes sure the two personas are matched.
-// Idempotent, so it is safe to run on every demo login.
-async function ensureDemoAccounts() {
-  // Retired personas (e.g. the old "Sam"): deleting the profile cascades to its
-  // swipes, matches and messages
-  await db.query("DELETE FROM profiles WHERE is_demo = true AND id = 'demo-sam'");
-  await require("./showcaseProfiles").seedShowcaseProfiles((sql, params) => db.query(sql, params), { demo: true });
-
-  for (const p of Object.values(PERSONAS)) {
-    const unusablePassword = await bcrypt.hash(crypto.randomBytes(32).toString("hex"), 10);
-    await db.query(
-      `INSERT INTO profiles (id, email, password, name, birthdate, gender, looking_for, bio, height_cm, interests, photos, is_online, is_demo,
-                              status, email_verified_at, profile_completed_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false, true, 'active', NOW(), NOW())
-       ON CONFLICT (id) DO UPDATE SET
-         is_demo = true, status = 'active',
-         email_verified_at = COALESCE(profiles.email_verified_at, NOW()),
-         profile_completed_at = COALESCE(profiles.profile_completed_at, NOW()),
-         name = EXCLUDED.name, birthdate = EXCLUDED.birthdate, gender = EXCLUDED.gender,
-         looking_for = EXCLUDED.looking_for, bio = EXCLUDED.bio, height_cm = EXCLUDED.height_cm,
-         interests = EXCLUDED.interests, photos = EXCLUDED.photos`,
-      [p.id, p.email, unusablePassword, p.name, p.birthdate, p.gender, p.looking_for, p.bio, p.height_cm, p.interests, [await demoPhotoUrl(p)]]
-    );
+function webOrigin() {
+  for (const value of [process.env.PUBLIC_DEMO_WEB_URL, ...config.corsOrigins]) {
+    try {
+      const url = new URL(value);
+      if (url.protocol === "https:" || (!config.isProduction && url.protocol === "http:")) return url.origin;
+    } catch { /* skip missing or invalid origins */ }
   }
-
-  // Fictional profiles pre-like the personas so visitors can try mutual matching.
-  // These catalogue entries are not live people or automated chat bots.
-  await db.query(
-    `INSERT INTO swipes (swiper_id, swipee_id, direction)
-     SELECT p.id, persona.id, 'like' FROM profiles p
-     CROSS JOIN unnest($1::varchar[]) AS persona(id)
-     WHERE p.is_demo = true AND p.id LIKE 'demo-showcase-%'
-     ON CONFLICT (swiper_id, swipee_id) DO NOTHING`,
-    [DEMO_IDS]
-  );
-  const [a, b] = [...DEMO_IDS].sort();
-  for (const [swiper, swipee] of [[a, b], [b, a]]) {
-    await db.query(
-      `INSERT INTO swipes (swiper_id, swipee_id, direction)
-       VALUES ($1, $2, 'like')
-       ON CONFLICT (swiper_id, swipee_id) DO UPDATE SET direction = 'like'`,
-      [swiper, swipee]
-    );
-  }
-
-  await db.query(
-    `INSERT INTO matches (id, user_a, user_b, expires_at)
-     VALUES ($1, $2, $3, NOW() + INTERVAL '10 years')
-     ON CONFLICT (user_a, user_b) DO NOTHING`,
-    [`match_${a}_${b}`.replace(/-/g, "_"), a, b]
-  );
+  return null;
 }
 
-// Keeps the shared demo chat short and fresh
-async function trimDemoHistory() {
-  await db.query(
-    `DELETE FROM messages
-     WHERE created_at < NOW() - make_interval(hours => $2)
-       AND match_id IN (SELECT id FROM matches WHERE user_a = ANY($1) OR user_b = ANY($1))`,
-    [DEMO_IDS, retentionHours()]
-  );
+function roomInfo(room, role) {
+  return { persona: role, isHost: room.host_persona === role, matchId: matchId(room.id), expiresAt: room.expires_at };
 }
 
-// Route: Is live demo available, and which accounts can be picked?
-router.get("/status", async (req, res) => {
-  if (!isEnabled()) {
-    return res.status(200).json({ enabled: false, personas: [] });
+function sendDemo(res, room, user) {
+  const token = session.signAccessToken(user, "web");
+  return res.json({ token, user: eligibility.withEligibility(user), room: roomInfo(room, user.demo_persona) });
+}
+
+async function loadPersona(q, room, role) {
+  return (await q(
+    "SELECT p.*, r.expires_at AS demo_expires_at FROM profiles p JOIN demo_rooms r ON r.id = p.demo_room_id WHERE p.id = $1",
+    [personaId(room, role)]
+  )).rows[0];
+}
+
+async function createRoom(q, role) {
+  const id = randomUUID();
+  const room = (await q(
+    "INSERT INTO demo_rooms (id, host_persona, expires_at) VALUES ($1, $2, now() + make_interval(hours => $3)) RETURNING *",
+    [id, role, roomHours()]
+  )).rows[0];
+  const profiles = Object.entries(PERSONAS).map(([role, p]) => ({
+    ...p, id: personaId(id, role), persona: role, looking_for: "everyone", photos: [p.photo],
+    bio: "Private live demo persona.", languages: [], interests: [],
+  }));
+  const participants = profiles.map(p => p.id).sort();
+  for (const p of catalogue) {
+    const [city, languages, intention] = sampleDetails[p.key] ?? [null, [], null];
+    profiles.push({
+      ...p, id: `demo-${id}-showcase-${p.key}`,
+      photos: (p.photo_files ?? [`${p.key}.png`]).map(file => `/public/profiles/${file}`),
+      city, languages, intention,
+    });
   }
+  await q(`INSERT INTO profiles (id, email, password, name, birthdate, gender, looking_for, bio, height_cm, interests, photos,
+        city, languages, relationship_intention, is_online, is_demo, demo_room_id, demo_persona, email_verified_at, profile_completed_at)
+      SELECT p.id, p.id || '@dateza.local', 'demo-login-only', p.name, p.birthdate, p.gender, p.looking_for, p.bio, p.height_cm,
+        p.interests, p.photos, p.city, p.languages, p.intention, false, true, $1, p.persona, now(), now()
+      FROM jsonb_to_recordset($2::jsonb) AS p(id text, name text, birthdate date, gender text, looking_for text,
+        bio text, height_cm int, interests text[], photos text[], city text, languages text[], intention text, persona text)`,
+    [id, JSON.stringify(profiles)]);
+  await q(`INSERT INTO swipes (swiper_id, swipee_id, direction)
+    SELECT profile.id, peer.id, 'like' FROM profiles profile CROSS JOIN unnest($2::varchar[]) peer(id)
+    WHERE profile.demo_room_id = $1 AND profile.id <> peer.id`, [id, participants]);
+  await q("INSERT INTO matches (id, user_a, user_b, expires_at) VALUES ($1, $2, $3, $4)",
+    [matchId(id), ...participants, room.expires_at]);
+  return { room, user: await loadPersona(q, id, role) };
+}
+
+function endSockets(io, id) {
+  if (!io) return;
+  io.to(demoSocketRoom(id)).emit("demo_ended");
+  io.in(demoSocketRoom(id)).disconnectSockets(true);
+}
+
+async function cleanupExpiredRooms(io) {
+  const result = await db.query("DELETE FROM demo_rooms WHERE expires_at <= now() RETURNING id");
+  for (const row of result.rows) endSockets(io, row.id);
+  return result.rowCount;
+}
+
+router.get("/status", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!config.demoLoginEnabled) return res.json({ enabled: false, personas: [] });
+  const base = process.env.PUBLIC_BASE_URL?.replace(/\/$/, "") || `${req.protocol}://${req.get("host")}`;
+  res.json({
+    enabled: true,
+    webOrigin: webOrigin(),
+    personas: Object.entries(PERSONAS).map(([key, p]) => ({
+      key, name: p.name, photo: base + p.photo, bio: "Start a private demo as " + key + ".",
+    })),
+  });
+});
+
+function enabled(req, res, next) {
+  res.set("Cache-Control", "no-store");
+  if (!config.demoLoginEnabled) return res.status(404).json({ error: "Live demo is turned off." });
+  next();
+}
+
+router.post("/", enabled, invites, async (req, res) => {
+  const role = req.body?.persona;
+  if (role !== "alex" && role !== "elena") return res.status(400).json({ error: "Choose Alex or Elena." });
   try {
-    const base = baseUrl(req);
-    const personas = [];
-    for (const [key, p] of Object.entries(PERSONAS)) {
-      personas.push({ key, name: p.name, photo: base + (await demoPhotoUrl(p)), bio: p.bio });
-    }
-    res.status(200).json({ enabled: true, personas });
+    const { room, user } = await db.withTransaction(q => createRoom(q, role));
+    return sendDemo(res, room, user);
   } catch (err) {
-    logger.error("demo status failed", err);
-    res.status(500).json({ error: "Internal server error loading live demo" });
+    logger.error("Demo room creation failed", err);
+    return res.status(500).json({ error: "Could not start the demo. Try again." });
   }
 });
 
-// Route: Log in as a demo persona. Body: { persona: "alex" | "elena" }
-router.post("/", async (req, res) => {
-  if (!isEnabled()) {
-    return res.status(404).json({ error: "Live demo is not enabled on this server" });
-  }
-
-  const persona = PERSONAS[req.body?.persona];
-  if (!persona) {
-    return res.status(400).json({ error: `persona must be one of: ${Object.keys(PERSONAS).join(", ")}` });
-  }
-
+router.get("/current", enabled, session.authenticateToken, async (req, res) => {
   try {
-    await ensureDemoAccounts();
-    await trimDemoHistory();
-
-    const result = await db.query("SELECT * FROM profiles WHERE id = $1", [persona.id]);
-    const user = result.rows[0];
-    delete user.password;
-
-    // Web: a cookie is shared by every tab of the browser, so signing in as Elena in
-    // one tab would silently turn an Alex tab into Elena too (and her messages would
-    // never reach "Alex"). Demo sessions on web therefore get a bearer token that the
-    // app keeps per tab (sessionStorage) instead of the shared cookie. A real member's
-    // cookie in the same browser is left untouched.
-    if (session.isWebClient(req)) {
-      const token = session.signAccessToken(user, "web");
-      return res.status(200).json({ token, user: eligibility.withEligibility(user) });
-    }
-    session.sendSession(req, res, user);
+    const room = (await db.query("SELECT * FROM demo_rooms WHERE id = $1 AND expires_at > now()", [req.account.demo_room_id ?? null])).rows[0];
+    if (!room) return unavailable(res);
+    return res.json(roomInfo(room, req.account.demo_persona));
   } catch (err) {
-    logger.error("demo login failed", err);
-    res.status(500).json({ error: "Internal server error during demo login" });
+    logger.error("Demo room lookup failed", err);
+    return res.status(500).json({ error: "Could not load the demo." });
   }
 });
 
-module.exports = { router, PERSONAS, DEMO_IDS };
+router.post("/invite", enabled, session.authenticateToken, invites, async (req, res) => {
+  const { demo_room_id, demo_persona } = req.account;
+  if (!demo_room_id || !demo_persona) return hostOnly(res);
+  try {
+    const invite = randomBytes(32).toString("base64url");
+    const updated = await db.query(
+      "UPDATE demo_rooms SET invite_digest = $2 WHERE id = $1 AND host_persona = $3 AND expires_at > now() RETURNING id",
+      [demo_room_id, digest(invite), demo_persona]
+    );
+    if (!updated.rowCount) return hostOnly(res);
+    return res.json({ invite, webOrigin: webOrigin() });
+  } catch (err) {
+    logger.error("Demo invite creation failed", err);
+    return res.status(500).json({ error: "Could not create a link." });
+  }
+});
+
+router.post("/join", enabled, invites, async (req, res) => {
+  const invite = req.body?.invite;
+  if (!validInvite(invite)) return unavailable(res);
+  try {
+    const result = await db.withTransaction(async q => {
+      const room = (await q(
+        "UPDATE demo_rooms SET invite_digest = NULL WHERE invite_digest = $1 AND expires_at > now() RETURNING *",
+        [digest(invite)]
+      )).rows[0];
+      if (!room) return null;
+      const role = otherPersona(room.host_persona);
+      await q("UPDATE profiles SET token_version = token_version + 1 WHERE id = $1", [personaId(room.id, role)]);
+      return { room, user: await loadPersona(q, room.id, role) };
+    });
+    if (!result) return unavailable(res);
+    const io = req.app.get("socketio");
+    emitToUsers(io, [result.user.id], "demo_ended");
+    disconnectUser(io, result.user.id);
+    return sendDemo(res, result.room, result.user);
+  } catch (err) {
+    logger.error("Demo invite redemption failed", err);
+    return res.status(500).json({ error: "Could not join the demo." });
+  }
+});
+
+router.post("/reset", enabled, session.authenticateToken, invites, async (req, res) => {
+  const { demo_room_id, demo_persona } = req.account;
+  if (!demo_room_id || !demo_persona) return hostOnly(res);
+  try {
+    const nextRoom = await db.withTransaction(async q => {
+      const removed = await q(
+        "DELETE FROM demo_rooms WHERE id = $1 AND host_persona = $2 AND expires_at > now() RETURNING id",
+        [demo_room_id, demo_persona]
+      );
+      if (!removed.rowCount) return null;
+      return createRoom(q, demo_persona);
+    });
+    if (!nextRoom) return hostOnly(res);
+    endSockets(req.app.get("socketio"), demo_room_id);
+    return sendDemo(res, nextRoom.room, nextRoom.user);
+  } catch (err) {
+    logger.error("Demo room reset failed", err);
+    return res.status(500).json({ error: "Could not reset the demo." });
+  }
+});
+
+module.exports = { router, demoSocketRoom, cleanupExpiredRooms };

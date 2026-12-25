@@ -69,9 +69,10 @@ function passesCsrf(req) {
 let userLookup = async (id) => {
   const db = require("./db");
   const r = await db.query(
-    `SELECT token_version, is_demo, status, suspended_until, birthdate::text AS birthdate,
-            email_verified_at, profile_completed_at
-     FROM profiles WHERE id = $1`,
+    `SELECT p.token_version, p.is_demo, p.status, p.suspended_until, p.birthdate::text AS birthdate,
+            p.email_verified_at, p.profile_completed_at, p.demo_room_id, p.demo_persona,
+            r.expires_at AS demo_expires_at
+     FROM profiles p LEFT JOIN demo_rooms r ON r.id = p.demo_room_id WHERE p.id = $1`,
     [id]
   );
   return r.rows[0] || null;
@@ -94,9 +95,8 @@ const PROBLEM_MESSAGES = {
 async function loadSession(decoded) {
   const account = await userLookup(decoded.id);
   if (!account) return { account: null, problem: "session_revoked" };
-  // Demo accounts are shared and passwordless. When the demo login is switched off (always, in
-  // production, unless it is an isolated demo service), sessions already issued to them stop working too.
-  if (account.is_demo && !config.demoLoginEnabled) return { account, problem: "session_revoked" };
+  if (account.is_demo && (!config.demoLoginEnabled || !account.demo_room_id ||
+      !(Date.parse(account.demo_expires_at) > Date.now()))) return { account, problem: "session_revoked" };
   // The account's standing is reported before the token's age, so a suspended or banned member always
   // learns that, whichever of their old tokens they present.
   const status = eligibility.statusProblem(account);
@@ -109,7 +109,9 @@ function signAccessToken(user, platform) {
   const days = platform === "web" ? config.webSessionDays : config.nativeSessionDays;
   return jwt.sign({ id: user.id, email: user.email, typ: "access", tv: user.token_version ?? 0 }, config.jwtSecret, {
     algorithm: "HS256",
-    expiresIn: `${days}d`,
+    expiresIn: user.is_demo && user.demo_expires_at
+      ? Math.max(1, Math.floor((Date.parse(user.demo_expires_at) - Date.now()) / 1000))
+      : `${days}d`,
   });
 }
 

@@ -8,6 +8,7 @@ import { GENDER_LABELS, INTENTION_LABELS, INTERESTED_IN_LABELS, routeFor } from 
 import type { StepId } from "@/lib/onboardingApi";
 import { ageOn, parseIsoDate, todayUtc } from "@/lib/age";
 import { resolveMediaUrl } from "@/lib/store";
+import { LANGUAGE_LABELS } from "@/lib/discovery";
 
 function Row({ label, value, step }: { label: string; value: string; step: StepId }) {
   return (
@@ -71,11 +72,12 @@ export default function ReviewScreen() {
       <Row label="Email" value={state.email.verified ? `${state.email.address} (verified)` : "Not verified yet"} step="verify_email" />
       <Row label="I am" value={p.gender ? GENDER_LABELS[p.gender] ?? p.gender : "Not set"} step="gender" />
       <Row label="Interested in" value={p.looking_for ? INTERESTED_IN_LABELS[p.looking_for] ?? p.looking_for : "Not set"} step="interested_in" />
-      <Row label="Looking for" value={p.relationship_intention ? INTENTION_LABELS[p.relationship_intention] ?? p.relationship_intention : "Not shared"} step="intention" />
+      <Row label="Looking for" value={p.relationship_intention ? INTENTION_LABELS[p.relationship_intention] ?? p.relationship_intention : "Not shared"} step="connection" />
+      <Row label="City" value={p.city || "Not shared"} step="connection" />
+      <Row label="Languages" value={(p.languages ?? []).map(language => LANGUAGE_LABELS[language] ?? language).join(", ") || "Not shared"} step="connection" />
       <Row label="Photos" value={`${p.photos.length} added`} step="photos" />
       <Row label="Interests" value={p.interests.length ? p.interests.join(", ") : "None added"} step="interests" />
       <Row label="About you" value={p.bio ? p.bio : "Nothing added"} step="about" />
-      <Row label="Age range" value={p.min_age !== null && p.max_age !== null ? `${p.min_age} to ${p.max_age}` : "Everyone"} step="preferences" />
     </OnboardingShell>
   );
 }

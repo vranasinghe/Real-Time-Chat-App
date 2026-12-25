@@ -1,9 +1,14 @@
 import React, { useState } from "react";
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { Image } from "expo-image";
-import { ChevronLeft, ChevronRight, Expand, Heart, ImageOff, MessageSquare, X } from "lucide-react-native";
+import { ChevronLeft, ChevronRight, Expand, Heart, ImageOff, MessageSquare, Shield, X } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Profile } from "@/lib/types";
+import { SafetyActions } from "./SafetyActions";
+import { useAppStore } from "@/lib/store";
+import { LANGUAGE_LABELS } from "@/lib/discovery";
+import { INTENTION_LABELS } from "@/lib/onboardingApi";
+import { ageOn, parseIsoDate, todayUtc } from "@/lib/age";
 import { MAX_APP_WIDTH } from "@/lib/layout";
 
 const palette = {
@@ -12,11 +17,8 @@ const palette = {
 };
 
 export function profileAge(birthdate: string): number {
-  const today = new Date();
-  const date = new Date(birthdate);
-  const birthdayPending = today.getMonth() < date.getMonth() ||
-    (today.getMonth() === date.getMonth() && today.getDate() < date.getDate());
-  return today.getFullYear() - date.getFullYear() - (birthdayPending ? 1 : 0);
+  const date = parseIsoDate(birthdate?.slice(0, 10));
+  return date ? ageOn(date, todayUtc()) : 0;
 }
 
 interface Props {
@@ -42,6 +44,8 @@ function ProfileDetails({ profile, onClose, onLike, onMessage }: Props & { profi
     const fullBody = profile.photos.findIndex(photo => photo.includes("profile-galleries"));
     return fullBody >= 0 ? fullBody : 0;
   });
+  const [showSafety, setShowSafety] = useState(false);
+  const canUseSafety = useAppStore(s => s.session && !s.isDemo && s.user?.id !== profile.id);
   const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -49,7 +53,9 @@ function ProfileDetails({ profile, onClose, onLike, onMessage }: Props & { profi
   const photos = (profile.photos || []).filter(Boolean);
   const photo = photos[photoIndex];
   const generatedGalleryPhoto = photo?.includes("profile-galleries");
-  const sample = profile.id.startsWith("demo-showcase-") || profile.id.startsWith("seed-showcase-");
+  const sample = (profile.id.startsWith("demo-") && profile.id.includes("-showcase-")) ||
+    profile.id.startsWith("seed-showcase-");
+  const age = profile.age ?? profileAge(profile.birthdate);
   const sheetWidth = Math.min(width, MAX_APP_WIDTH);
   const changePhoto = (index: number) => {
     setPhotoIndex(index);
@@ -90,17 +96,23 @@ function ProfileDetails({ profile, onClose, onLike, onMessage }: Props & { profi
 
   return (
     <View style={[styles.backdrop, { paddingTop: Math.max(insets.top, 16) }]}>
+      {showSafety && <View style={[styles.sheet, { width: sheetWidth, height: undefined, maxHeight: height - Math.max(insets.top, 16), paddingBottom: insets.bottom }]}>
+        <SafetyActions userId={profile.id} name={profile.name} onClose={() => setShowSafety(false)} onConnectionEnded={onClose} />
+      </View>}
+      {!showSafety && <>
       <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Dismiss profile" accessibilityRole="button" />
       <View accessibilityViewIsModal style={[styles.sheet, { width: sheetWidth, maxHeight: height - Math.max(insets.top, 16) }, expanded && styles.expanded]}>
         <View style={styles.header}>
           <Text accessibilityRole="header" style={styles.headerTitle}>{expanded ? `${profile.name}'s photo` : "Full Profile"}</Text>
+          {canUseSafety && !expanded && <Pressable accessibilityRole="button" accessibilityLabel="Safety options"
+            onPress={() => setShowSafety(true)} style={styles.iconButton}><Shield size={21} color={palette.text} /></Pressable>}
           <Pressable accessibilityRole="button" accessibilityLabel={expanded ? "Back to profile details" : "Close profile"} onPress={close} style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}><X size={22} color={palette.text} /></Pressable>
         </View>
         {expanded ? photoContent : <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 24 }}>
           {photoContent}
           <View style={styles.body}>
             <View style={styles.identity}>
-              <Text accessibilityRole="header" style={styles.name}>{profile.name}, {profileAge(profile.birthdate)}</Text>
+              <Text accessibilityRole="header" style={styles.name}>{profile.name}{age > 0 ? `, ${age}` : ""}</Text>
               {profile.is_online && <Text style={styles.online}>Online now</Text>}
             </View>
             {(sample || generatedGalleryPhoto) && <Text style={styles.sample}>{sample ? "Fictional demo profile · AI-generated photo" : "AI-generated additional photo"}</Text>}
@@ -108,7 +120,10 @@ function ProfileDetails({ profile, onClose, onLike, onMessage }: Props & { profi
             <Text style={styles.bio}>{profile.bio || "This person hasn't added a bio yet."}</Text>
             <Text accessibilityRole="header" style={styles.heading}>Personal Details</Text>
             {[
-              ["Age", `${profileAge(profile.birthdate)} years`],
+              ["Age", age > 0 ? `${age} years` : "Not shared"],
+              ["City", profile.city || "Not shared"],
+              ["Languages", profile.languages?.map(language => LANGUAGE_LABELS[language] ?? language).join(", ") || "Not shared"],
+              ["Relationship intention", profile.relationship_intention ? INTENTION_LABELS[profile.relationship_intention] ?? profile.relationship_intention : "Not shared"],
               ["Height", profile.height_cm ? `${profile.height_cm} cm` : "Not shared"],
               ["Gender", profile.gender ? profile.gender.charAt(0).toUpperCase() + profile.gender.slice(1) : "Not shared"],
               ["Interested in", profile.looking_for === "male" ? "Men" : profile.looking_for === "female" ? "Women" : profile.looking_for === "everyone" ? "Everyone" : profile.looking_for || "Not shared"],
@@ -122,6 +137,7 @@ function ProfileDetails({ profile, onClose, onLike, onMessage }: Props & { profi
           {onMessage && <Pressable accessibilityRole="button" onPress={() => onMessage(profile)} style={({ pressed }) => [styles.action, { backgroundColor: palette.primary }, pressed && styles.pressed]}><MessageSquare size={20} color={palette.text} /><Text style={styles.actionText}>Message</Text></Pressable>}
         </View>}
       </View>
+      </>}
     </View>
   );
 }
