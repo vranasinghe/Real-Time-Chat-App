@@ -24,7 +24,19 @@ export default function LiveDemoScreen() {
 
   useEffect(() => {
     if (Platform.OS === "web" && typeof window !== "undefined") {
-      setIncoming(new URLSearchParams(window.location.hash.slice(1)).get("invite"));
+      const readInvite = () => {
+        const invite = new URLSearchParams(window.location.hash.slice(1)).get("invite");
+        setIncoming(invite);
+        setError("");
+        if (invite) useAppStore.setState({ demoEnded: false });
+      };
+      readInvite();
+      window.addEventListener("hashchange", readInvite);
+      window.addEventListener("popstate", readInvite);
+      return () => {
+        window.removeEventListener("hashchange", readInvite);
+        window.removeEventListener("popstate", readInvite);
+      };
     }
   }, []);
 
