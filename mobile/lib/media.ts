@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Platform } from "react-native";
 import { API_BASE, BACKEND_URL } from "./config";
 import { authFetch } from "./api";
@@ -19,10 +19,12 @@ export function privateMediaSource(uri: string, token: string | null) {
 // Web live-demo sessions carry a per-tab bearer token instead of the shared cookie, and an <img>/<video>
 // element cannot send an Authorization header. So on web with a token, download the private file with the
 // header and show it from a temporary blob URL. Everywhere else the normal source is used unchanged.
-// Returns null while the file is loading (or if it could not be loaded).
-export function usePrivateMediaSource(uri: string, token: string | null) {
+// Returns null while the file is loading, or if it could not be loaded (onFailed tells the two apart).
+export function usePrivateMediaSource(uri: string, token: string | null, onFailed?: () => void) {
   const needsFetch = Platform.OS === "web" && !!token && isPrivatePath(uri);
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const failed = useRef(onFailed);
+  useEffect(() => { failed.current = onFailed; }, [onFailed]);
   useEffect(() => {
     setBlobUrl(null);
     if (!needsFetch) return;
@@ -31,7 +33,7 @@ export function usePrivateMediaSource(uri: string, token: string | null) {
     authFetch(uri)
       .then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.blob(); })
       .then(blob => { if (alive) { created = URL.createObjectURL(blob); setBlobUrl(created); } })
-      .catch(() => {});
+      .catch(() => { if (alive) failed.current?.(); });
     return () => { alive = false; if (created) URL.revokeObjectURL(created); };
   }, [uri, needsFetch]);
   if (needsFetch) return blobUrl ? { uri: blobUrl } : null;
