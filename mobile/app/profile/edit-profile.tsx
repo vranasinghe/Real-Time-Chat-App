@@ -4,6 +4,8 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import { ArrowLeft, Camera, User } from "lucide-react-native";
 import { useAppStore } from "@/lib/store";
+import { PrivatePhotoAlbum } from "@/components/PrivatePhotoAlbum";
+import { usePrivatePhotosEnabled } from "@/lib/privatePhotos";
 import { PrimaryButton } from "@/components/PrimaryButton";
 import { TextField } from "@/components/TextField";
 import { pickProfileImage } from "@/lib/imagePicker";
@@ -12,6 +14,7 @@ import { ChoiceChips, ProfileDiscoveryFields, type ProfileDiscovery } from "@/co
 
 export default function EditProfileScreen() {
   const { user, completeSetup, uploadPhoto } = useAppStore();
+  const privatePhotos = usePrivatePhotosEnabled();
   const [photoBusy, setPhotoBusy] = useState(false);
   const [name, setName] = useState(user?.name || "");
   const [bio, setBio] = useState(user?.bio || "");
@@ -140,6 +143,8 @@ export default function EditProfileScreen() {
 
           <ChoiceChips label="My gender" labels={GENDER_LABELS} values={[gender]} onSelect={setGender} />
           <ChoiceChips label="I’d like to meet" labels={INTERESTED_IN_LABELS} values={[lookingFor]} onSelect={setLookingFor} />
+
+          {privatePhotos && <PrivatePhotoAlbum />}
         </View>
 
         {/* Save button sticky at bottom */}

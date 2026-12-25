@@ -18,15 +18,16 @@ type Props = {
   userId?: string;
   matchId?: string;
   messageId?: number;
+  privatePhotoId?: string;
   name?: string;
   closed?: boolean;
   onClose: () => void;
   onConnectionEnded: () => void;
 };
 
-export function SafetyActions({ userId, matchId, messageId, name, closed, onClose, onConnectionEnded }: Props) {
+export function SafetyActions({ userId, matchId, messageId, privatePhotoId, name, closed, onClose, onConnectionEnded }: Props) {
   const liveDemo = useAppStore(s => !!s.user?.is_demo);
-  const [action, setAction] = useState<Action | null>(messageId ? "report" : null);
+  const [action, setAction] = useState<Action | null>(messageId || privatePhotoId ? "report" : null);
   const [reason, setReason] = useState<string>();
   const [details, setDetails] = useState("");
   const [busy, setBusy] = useState(false);
@@ -42,7 +43,7 @@ export function SafetyActions({ userId, matchId, messageId, name, closed, onClos
       let removedMatch = matchId;
       if (action === "report") {
         await apiJson("/api/safety/reports", {
-          method: "POST", body: JSON.stringify({ userId, matchId, messageId, reason, details }), retry: true,
+          method: "POST", body: JSON.stringify({ userId, matchId, messageId, privatePhotoId, reason, details }), retry: true,
         });
         setSent(true);
         return;
@@ -75,7 +76,7 @@ export function SafetyActions({ userId, matchId, messageId, name, closed, onClos
   return (
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
       <Text accessibilityRole="header" style={styles.heading}>
-        {sent ? "Report submitted" : action === "report" ? (messageId ? "Report message" : "Report member") :
+        {sent ? "Report submitted" : action === "report" ? (privatePhotoId ? "Report photo" : messageId ? "Report message" : "Report member") :
           action === "block" ? `Block ${name || "this member"}?` : action === "unmatch" ? "Unmatch?" : "Safety options"}
       </Text>
       {sent ? (

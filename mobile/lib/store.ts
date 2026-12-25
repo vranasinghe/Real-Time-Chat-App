@@ -99,6 +99,7 @@ interface AppState {
 
   // Chat
   threads: Record<string, ThreadState>; // Paging state per match (not persisted)
+  privatePhotosRevision: number; // Goes up when shared private photos may have changed (not persisted)
   activeThreadId: string | null; // Thread currently on screen: its messages don't count as unread
 
   // Actions
@@ -341,6 +342,7 @@ export const useAppStore = create<AppState>()(
       threads: {},
       closedMatches: [],
       activeThreadId: null,
+      privatePhotosRevision: 0,
 
       initializeStore: async () => {
         WebBrowser.maybeCompleteAuthSession();
@@ -1095,7 +1097,8 @@ export const useAppStore = create<AppState>()(
           // The server puts every socket in its user's personal room, so there are
           // no per-match rooms to join. On (re)connect, catch up on anything missed.
           conn.on("connect", () => {
-            set({ socketConnected: true });
+            // Also re-check private photos: a "stopped sharing" event may have been missed while offline.
+            set(state => ({ socketConnected: true, privatePhotosRevision: state.privatePhotosRevision + 1 }));
             get().fetchMatches();
             void get().fetchDiscoveryProfiles();
             void get().fetchLikesYou();
@@ -1115,6 +1118,7 @@ export const useAppStore = create<AppState>()(
             state.removeConnection(match_id ?? undefined, target);
             void Promise.all([state.fetchMatches(), state.fetchDiscoveryProfiles(), state.fetchLikesYou(), state.fetchStories()]);
           });
+          conn.on("private_photos_changed", () => { set(state => ({ privatePhotosRevision: state.privatePhotosRevision + 1 })); });
           conn.on("stories_changed", () => { void get().fetchStories(); });
           conn.on("media_expired", (event: { match_id: string }) => {
             get().expireMedia();

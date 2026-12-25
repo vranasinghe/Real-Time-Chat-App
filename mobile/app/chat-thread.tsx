@@ -13,6 +13,7 @@ import {
   Modal,
   StyleSheet,
   StatusBar,
+  type TextInputKeyPressEvent,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router, useLocalSearchParams, useFocusEffect } from "expo-router";
@@ -35,6 +36,7 @@ import { pickProfileImage, PickedImage } from "@/lib/imagePicker";
 import { isMediaActive, uploadEphemeralMedia } from "@/lib/media";
 import { PrivateImage } from "@/components/PrivateImage";
 import { SafetyActions } from "@/components/SafetyActions";
+import { useMatchPhotos, usePrivatePhotosEnabled } from "@/lib/privatePhotos";
 import { ProfileDetailsModal } from "@/components/ProfileDetailsModal";
 import { resolveMediaUrl } from "@/lib/config";
 import type { Profile } from "@/lib/types";
@@ -79,6 +81,10 @@ export default function ChatThreadScreen() {
   const match = matches.find((m) => m.id === matchId);
   const otherUser = match?.other_user;
   const elena = otherUser?.id.endsWith("-elena") && otherUser.id.startsWith("demo-") ? otherUser : null;
+  const privatePhotos = usePrivatePhotosEnabled();
+  const photosMatchId = privatePhotos && otherUser && !unavailable ? matchId : undefined;
+  const { data: sharedPhotos } = useMatchPhotos(photosMatchId);
+  const canOpenProfile = !!elena || !!photosMatchId;
   const otherLastRead = match?.other_last_read_message_id ?? 0;
 
   const messagesList = useMemo(
@@ -128,6 +134,18 @@ export default function ChatThreadScreen() {
     const sending = sendMessage(matchId, bodyText, "text");
     scrollToNewest();
     await sending;
+  };
+
+  // Computers: Enter sends and Shift+Enter adds a line. Touch keyboards have no Shift+Enter, so there
+  // (native apps and phone browsers) Enter keeps adding a line.
+  const handleKeyPress = (event: TextInputKeyPressEvent) => {
+    if (Platform.OS !== "web") return;
+    const key = event.nativeEvent as unknown as KeyboardEvent;
+    // While an input method (Sinhala, Japanese...) is composing, Enter only confirms the word.
+    if (key.key !== "Enter" || key.shiftKey || key.isComposing || key.keyCode === 229) return;
+    if (!window.matchMedia("(pointer: fine)").matches) return;
+    event.preventDefault();
+    void handleSend();
   };
 
   // Only photo attachments exist. Nothing else may be offered or sent as a placeholder message.
@@ -244,11 +262,14 @@ export default function ChatThreadScreen() {
             <View style={styles.avatarRow}>
               <Pressable
                 style={styles.avatarWrap}
-                disabled={!elena}
-                accessibilityRole={elena ? "button" : undefined}
-                accessibilityLabel={elena ? "View Elena's profile photos" : undefined}
+                disabled={!canOpenProfile}
+                accessibilityRole={canOpenProfile ? "button" : undefined}
+                accessibilityLabel={elena ? "View Elena's profile photos" : canOpenProfile ? `View ${otherUser?.name}'s profile` : undefined}
                 onPress={() => {
-                  if (!elena) return;
+                  if (!elena) {
+                    if (otherUser) setViewedProfile(otherUser);
+                    return;
+                  }
                   setViewedProfile({
                     ...elena,
                     photos: [...elena.photos, resolveMediaUrl("/public/profile-galleries/elena-full-length.png")],
@@ -307,6 +328,12 @@ export default function ChatThreadScreen() {
             </Pressable>
           </View>}
         </View>
+
+        {!!sharedPhotos?.photos.length && otherUser && (
+          <Pressable accessibilityRole="button" onPress={() => setViewedProfile(otherUser)} style={styles.privateLine}>
+            <Text style={styles.privateLineText}>{otherUser.name} shared private photos. <Text style={styles.privateLineLink}>View</Text></Text>
+          </Pressable>
+        )}
 
         {/* Messages: inverted so the newest sits at the bottom and older pages load on scroll up */}
         {unavailable ? (
@@ -371,6 +398,7 @@ export default function ChatThreadScreen() {
               placeholderTextColor="#9A8FB8"
               value={text}
               onChangeText={setText}
+              onKeyPress={handleKeyPress}
               style={styles.input}
               maxLength={MAX_MESSAGE_LENGTH}
               multiline
@@ -407,7 +435,7 @@ export default function ChatThreadScreen() {
             </View>
           </View>
         </Modal>
-        <ProfileDetailsModal profile={unavailable ? null : viewedProfile} onClose={() => setViewedProfile(null)} />
+        <ProfileDetailsModal profile={unavailable ? null : viewedProfile} onClose={() => setViewedProfile(null)} matchId={photosMatchId} />
         <Modal visible={!unavailable && pickedPhoto !== null} transparent animationType="fade" onRequestClose={() => !uploadingPhoto && setPickedPhoto(null)}>
           <View style={[styles.modalOverlay, { padding: 24 }]}>
             <View style={{ width: "100%", maxWidth: 480, borderRadius: 20, backgroundColor: "#1B1035", padding: 20 }}>
@@ -563,6 +591,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.05)",
   },
+
+  privateLine: { minHeight: 44, justifyContent: "center", paddingHorizontal: 16, paddingVertical: 10, backgroundColor: "#1B1035" },
+  privateLineText: { color: "#FFFFFF", fontSize: 14, fontFamily: "Inter_400Regular", textAlign: "center" },
+  privateLineLink: { color: "#C7B8FF", fontFamily: "Inter_600SemiBold", textDecorationLine: "underline" },
 
   // Messages
   messageScroll: { flex: 1, paddingHorizontal: 16 },

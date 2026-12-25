@@ -18,6 +18,7 @@ export interface Profile {
   photos: string[];
   is_online: boolean;
   is_demo?: boolean;
+  /** As stored: "elena" means Alex's partner, who may be Ivy. LiveDemoRoom.persona has the real one. */
   demo_persona?: "alex" | "elena" | null;
   demo_expires_at?: string;
   match_percent?: number;
@@ -84,7 +85,7 @@ export interface LiveDemoStatus {
 }
 
 export interface LiveDemoRoom {
-  persona: "alex" | "elena";
+  persona: "alex" | "elena" | "ivy";
   isHost: boolean;
   matchId: string;
   expiresAt: string;

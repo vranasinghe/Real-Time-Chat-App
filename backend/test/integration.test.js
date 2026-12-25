@@ -1150,7 +1150,7 @@ test("demo accounts stay usable members when the demo is on (they are finished, 
 
 test("public demo personas browse fictional profiles and cannot swipe real members", async () => {
   const status = await new WebClient().call("GET", "/api/auth/demo/status");
-  assert.deepEqual(status.data.personas.map(p => p.key).sort(), ["alex", "elena"]);
+  assert.deepEqual(status.data.personas.map(p => p.key).sort(), ["alex", "elena", "ivy"]);
   const alex = new NativeClient();
   const login = (await alex.call("POST", "/api/auth/demo", { persona: "alex" })).data;
   alex.token = login.token;
@@ -1458,6 +1458,8 @@ test("the current migrations upgrade a pre-Phase-1 database without changing exi
       "014_member_safety.sql",
       "015_discovery_filters.sql",
       "016_private_demo_rooms.sql",
+      "017_private_photos.sql",
+      "018_demo_partner.sql",
     ]);
     assert.deepEqual(await db.runMigrations({ dir: MIGRATIONS_DIR, targetPool: pool, databaseUrl, env }), [], "re-running changes nothing");
 
@@ -1507,6 +1509,8 @@ test("the current migrations upgrade a pre-Phase-1 database without changing exi
         "014_member_safety.sql",
         "015_discovery_filters.sql",
         "016_private_demo_rooms.sql",
+        "017_private_photos.sql",
+        "018_demo_partner.sql",
       ]
     );
   });
@@ -1931,4 +1935,221 @@ test("status owners can delete immediately; media upload rejects invalid types a
   const publish = await a.c.call("POST", "/api/stories", { media_id: media.id });
   assert.equal((await a.c.call("DELETE", `/api/stories/${publish.data.id}`)).status, 204);
   assert.equal((await fetch(base + media.url, { headers: mediaHeaders(a.c) })).status, 404);
+});
+
+// ---- private photos ----------------------------------------------------------------
+
+const PRIVATE = "/api/private-photos";
+async function uploadPrivate(client, bytes = PNG_1PX) {
+  const res = await fetch(base + PRIVATE, {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream", "X-Requested-With": "dateza", Origin: ORIGIN, ...mediaHeaders(client) },
+    body: bytes,
+  });
+  return { status: res.status, data: await res.json().catch(() => null) };
+}
+const photoStatus = async (client, url) => {
+  const res = await fetch(base + url, { headers: client ? mediaHeaders(client) : {} });
+  await res.arrayBuffer();
+  return res.status;
+};
+// Resolves true if the socket gets the event within a short window
+const receives = (socket, name, ms = 400) => nextEvent(socket, name, ms).then(() => true, () => false);
+async function likeEachOther(x, y) {
+  await x.c.call("POST", "/api/swipes", { swipee_id: y.user.id, direction: "like" });
+  const done = await y.c.call("POST", "/api/swipes", { swipee_id: x.user.id, direction: "like" });
+  return done.data.activeMatch.match.id;
+}
+
+test("private photos open only for a match the owner shared with, in one direction, until access ends", async () => {
+  const { a, b, matchId } = await matchedPair();
+  const c = await signUpNative("private-c");
+  const share = `${PRIVATE}/matches/${matchId}/share`;
+  assert.equal((await a.c.call("PUT", share)).status, 409, "an empty album cannot be shared");
+
+  const mine = await uploadPrivate(a.c);
+  assert.equal(mine.status, 201, JSON.stringify(mine.data));
+  const theirs = await uploadPrivate(b.c);
+  assert.equal(mine.data.url, `${PRIVATE}/${mine.data.id}`);
+  assert.equal(await photoStatus(null, mine.data.url), 401);
+  assert.equal(await photoStatus(a.c, mine.data.url), 200, "the owner sees it");
+
+  // One-sided like: c likes a, a has not liked c
+  await c.c.call("POST", "/api/swipes", { swipee_id: a.user.id, direction: "like" });
+  assert.equal(await photoStatus(c.c, mine.data.url), 404);
+  // Matched but not shared
+  assert.equal(await photoStatus(b.c, mine.data.url), 404);
+  assert.deepEqual((await b.c.call("GET", `${PRIVATE}/matches/${matchId}`)).data, { sharing: false, my_count: 1, partner_sharing: false, photos: [] });
+
+  assert.deepEqual((await a.c.call("PUT", share)).data, { sharing: true });
+  assert.equal((await a.c.call("PUT", share)).status, 200, "sharing twice is harmless");
+  const res = await fetch(base + mine.data.url, { headers: mediaHeaders(b.c) });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("content-type"), "image/png");
+  assert.match(res.headers.get("cache-control"), /private, no-store/);
+  assert.deepEqual(Buffer.from(await res.arrayBuffer()), PNG_1PX);
+  const seen = (await b.c.call("GET", `${PRIVATE}/matches/${matchId}`)).data;
+  assert.equal(seen.partner_sharing, true);
+  assert.deepEqual(seen.photos.map((p) => p.id), [mine.data.id]);
+
+  // One direction only, and not for the owner's other matches
+  assert.equal(await photoStatus(a.c, theirs.data.url), 404);
+  assert.equal((await a.c.call("GET", `${PRIVATE}/matches/${matchId}`)).data.partner_sharing, false);
+  const otherMatch = await likeEachOther(c, a);
+  assert.equal(await photoStatus(c.c, mine.data.url), 404);
+  assert.deepEqual((await c.c.call("GET", `${PRIVATE}/matches/${otherMatch}`)).data.photos, []);
+  assert.equal((await a.c.call("GET", PRIVATE)).data.shared_with, 1);
+
+  // A photo added later belongs to the shared album
+  const later = await uploadPrivate(a.c);
+  assert.equal(await photoStatus(b.c, later.data.url), 200);
+
+  // An owner who is suspended disappears; coming back restores the share
+  await db.query("UPDATE profiles SET status = 'suspended' WHERE id = $1", [a.user.id]);
+  assert.equal(await photoStatus(b.c, mine.data.url), 404);
+  assert.deepEqual((await b.c.call("GET", `${PRIVATE}/matches/${matchId}`)).data.photos, []);
+  await db.query("UPDATE profiles SET status = 'active' WHERE id = $1", [a.user.id]);
+  assert.equal(await photoStatus(b.c, mine.data.url), 200);
+
+  // Stop sharing, share again, then unmatch
+  assert.deepEqual((await a.c.call("DELETE", share)).data, { sharing: false });
+  assert.equal((await a.c.call("DELETE", share)).status, 200, "stopping twice is harmless");
+  assert.equal(await photoStatus(b.c, mine.data.url), 404);
+  await a.c.call("PUT", share);
+  assert.equal(await photoStatus(b.c, mine.data.url), 200);
+  assert.equal((await b.c.call("DELETE", `/api/matches/${matchId}`)).status, 204);
+  assert.equal(await photoStatus(b.c, mine.data.url), 404);
+  assert.equal((await a.c.call("PUT", share)).status, 404);
+  assert.equal((await b.c.call("GET", `${PRIVATE}/matches/${matchId}`)).status, 404);
+  assert.equal((await a.c.call("GET", PRIVATE)).data.shared_with, 0, "ended matches are not counted");
+
+  // Block closes access too
+  await a.c.call("PUT", `${PRIVATE}/matches/${otherMatch}/share`);
+  assert.equal(await photoStatus(c.c, mine.data.url), 200);
+  assert.equal((await a.c.call("POST", "/api/safety/blocks", { userId: c.user.id })).status, 200);
+  assert.equal(await photoStatus(c.c, mine.data.url), 404);
+});
+
+test("private photo limits and ownership", async () => {
+  const { a, b, matchId } = await matchedPair();
+  const outsider = await signUpNative("private-outsider");
+  assert.equal((await uploadPrivate(a.c, Buffer.from("this is not an image"))).status, 400);
+  assert.equal((await uploadPrivate(a.c, Buffer.concat([PNG_1PX, Buffer.alloc(5 * 1024 * 1024)]))).status, 413);
+
+  const first = await uploadPrivate(a.c);
+  for (let i = 0; i < 4; i++) assert.equal((await uploadPrivate(a.c)).status, 201);
+  const race = await Promise.all([uploadPrivate(a.c), uploadPrivate(a.c), uploadPrivate(a.c)]);
+  assert.deepEqual(race.map((r) => r.status).sort(), [201, 409, 409], "parallel uploads cannot pass the limit");
+  const album = (await a.c.call("GET", PRIVATE)).data;
+  assert.equal(album.maximum, 6);
+  assert.equal(album.photos.length, 6);
+
+  assert.equal((await b.c.call("DELETE", `${PRIVATE}/${first.data.id}`)).status, 404, "only the owner can delete");
+  assert.equal((await outsider.c.call("PUT", `${PRIVATE}/matches/${matchId}/share`)).status, 404);
+  assert.equal((await outsider.c.call("GET", `${PRIVATE}/matches/${matchId}`)).status, 404);
+  assert.equal((await a.c.call("DELETE", `${PRIVATE}/${first.data.id}`)).status, 204);
+  assert.equal(await photoStatus(a.c, first.data.url), 404);
+  assert.equal((await db.query("SELECT 1 FROM private_photos WHERE id = $1", [first.data.id])).rowCount, 0, "unreported photos are really deleted");
+  assert.equal((await uploadPrivate(a.c)).status, 201, "deleting makes room");
+  assert.equal(await photoStatus(a.c, `${PRIVATE}/not-a-uuid`), 404);
+});
+
+test("Ivy is a demo account: she chats with Alex and shares private photos only inside her room", async () => {
+  const ivy = await createDemo("ivy");
+  assert.deepEqual([ivy.room.persona, ivy.room.isHost, ivy.user.name], ["ivy", true, "Ivy (Demo)"]);
+  assert.equal((await ivy.client.call("GET", "/api/auth/demo/current")).data.persona, "ivy");
+  const alex = new NativeClient();
+  const joined = await alex.call("POST", "/api/auth/demo/join", (await ivy.client.call("POST", "/api/auth/demo/invite")).data);
+  assert.equal(joined.status, 200);
+  assert.deepEqual([joined.data.room.persona, joined.data.room.isHost, joined.data.room.matchId], ["alex", false, ivy.room.matchId]);
+  alex.token = joined.data.token;
+  const discovery = (await alex.call("GET", "/api/profiles/discovery?limit=50")).data;
+  assert.ok(discovery.length >= 16);
+  assert.ok(!discovery.some(p => p.name.startsWith("Ivy")), "Ivy is not listed a second time as a sample profile");
+  const conversations = (await alex.call("GET", "/api/matches/conversations")).data;
+  assert.deepEqual(conversations.map(m => m.other_user.name), ["Ivy (Demo)"]);
+  assert.equal((await ivy.client.call("POST", `/api/matches/${ivy.room.matchId}/messages`, { body: "Hi Alex" })).status, 201);
+
+  const album = `${PRIVATE}/matches/${ivy.room.matchId}`;
+  const photo = await uploadPrivate(ivy.client);
+  assert.equal(photo.status, 201, JSON.stringify(photo.data));
+  assert.equal(await photoStatus(alex, photo.data.url), 404, "a demo match alone reveals nothing");
+  assert.equal((await ivy.client.call("PUT", `${album}/share`)).status, 200);
+  assert.equal(await photoStatus(alex, photo.data.url), 200);
+  assert.deepEqual((await alex.call("GET", album)).data.photos.map(p => p.id), [photo.data.id]);
+
+  const otherRoom = await createDemo("ivy");
+  const member = await signUpNative("private-demo-outsider");
+  for (const outsider of [otherRoom.client, member.c]) {
+    assert.equal(await photoStatus(outsider, photo.data.url), 404);
+    assert.equal((await outsider.call("GET", album)).status, 404);
+  }
+  assert.equal((await ivy.client.call("DELETE", `${album}/share`)).status, 200);
+  assert.equal(await photoStatus(alex, photo.data.url), 404);
+
+  const reset = await ivy.client.call("POST", "/api/auth/demo/reset");
+  assert.equal(reset.data.room.persona, "ivy", "a reset keeps Ivy");
+  assert.equal((await db.query("SELECT 1 FROM private_photos WHERE id = $1", [photo.data.id])).rowCount, 0, "reset deletes the photos");
+  for (const persona of ["maya", "toString", ["ivy"], null]) {
+    assert.equal((await new NativeClient().call("POST", "/api/auth/demo", { persona })).status, 400);
+  }
+});
+
+test("private photo changes are announced only to the match they concern", async () => {
+  const { a, b, matchId } = await matchedPair();
+  const c = await signUpNative("private-events");
+  await likeEachOther(c, a);
+  const sockB = await nativeSocket(b.c);
+  const sockC = await nativeSocket(c.c);
+  try {
+    let gotB = receives(sockB, "private_photos_changed");
+    const photo = await uploadPrivate(a.c);
+    assert.equal(await gotB, false, "nothing is announced before sharing");
+
+    const shared = nextEvent(sockB, "private_photos_changed");
+    const leaked = receives(sockC, "private_photos_changed", 1500);
+    await a.c.call("PUT", `${PRIVATE}/matches/${matchId}/share`);
+    assert.deepEqual(await shared, { match_id: matchId });
+
+    const removed = nextEvent(sockB, "private_photos_changed");
+    await a.c.call("DELETE", `${PRIVATE}/${photo.data.id}`);
+    assert.deepEqual(await removed, { match_id: matchId });
+
+    const stopped = nextEvent(sockB, "private_photos_changed");
+    await a.c.call("DELETE", `${PRIVATE}/matches/${matchId}/share`);
+    assert.deepEqual(await stopped, { match_id: matchId });
+    assert.equal(await leaked, false, "the owner's other match hears nothing");
+  } finally {
+    sockB.disconnect();
+    sockC.disconnect();
+  }
+});
+
+test("a reported private photo stays as evidence after its owner deletes it, until the report is reviewed", async () => {
+  const { a, b, matchId } = await matchedPair();
+  const photo = (await uploadPrivate(a.c)).data;
+  const report = { matchId, privatePhotoId: photo.id, reason: "inappropriate", details: "Sample" };
+  assert.equal((await b.c.call("POST", "/api/safety/reports", report)).status, 404, "cannot report what is not visible");
+  await a.c.call("PUT", `${PRIVATE}/matches/${matchId}/share`);
+  assert.equal((await b.c.call("POST", "/api/safety/reports", { ...report, matchId: undefined, userId: a.user.id })).status, 400);
+  assert.equal((await b.c.call("POST", "/api/safety/reports", { ...report, privatePhotoId: "x" })).status, 400);
+  assert.equal((await a.c.call("POST", "/api/safety/reports", report)).status, 404, "cannot report your own photo");
+
+  const created = await b.c.call("POST", "/api/safety/reports", report);
+  assert.equal(created.status, 201);
+  assert.deepEqual(await b.c.call("POST", "/api/safety/reports", report).then((r) => [r.status, r.data]), [200, created.data]);
+  const general = await b.c.call("POST", "/api/safety/reports", { ...report, privatePhotoId: undefined });
+  assert.equal(general.status, 201, "a report about the member is a different report");
+
+  assert.equal((await a.c.call("DELETE", `${PRIVATE}/${photo.id}`)).status, 204);
+  assert.equal(await photoStatus(a.c, photo.url), 404);
+  assert.equal(await photoStatus(b.c, photo.url), 404);
+  assert.equal((await a.c.call("GET", PRIVATE)).data.photos.length, 0);
+  const { purgeReviewedPhotos } = require("../privatePhotos");
+  const stored = () => db.query("SELECT data FROM private_photos WHERE id = $1", [photo.id]);
+  await purgeReviewedPhotos();
+  assert.deepEqual((await stored()).rows[0].data, PNG_1PX, "kept while the report is open");
+  await db.query("UPDATE user_reports SET reviewed_at = now() WHERE id = $1", [created.data.id]);
+  await purgeReviewedPhotos();
+  assert.equal((await stored()).rowCount, 0);
 });

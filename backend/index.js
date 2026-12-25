@@ -21,6 +21,7 @@ const matches = require("./matches");
 const demo = require("./demo");
 const images = require("./images");
 const media = require("./media");
+const privatePhotos = require("./privatePhotos");
 const onboarding = require("./onboarding");
 const oauth = require("./oauth");
 const eligibility = require("./eligibility");
@@ -141,6 +142,7 @@ app.use("/api/swipes", swipes);
 app.use("/api/matches", matches);
 app.use("/api/safety", safety.router);
 app.use("/api/stories", media.storiesRouter);
+app.use("/api/private-photos", privatePhotos.router);
 
 // Root test endpoint
 app.get("/", (req, res) => {
@@ -284,6 +286,7 @@ const startServer = async () => {
   const cleanup = async () => {
     await demo.cleanupExpiredRooms(io).catch(err => logger.error("Demo expiry cleanup failed", err));
     await media.cleanupExpiredMedia(io).catch(err => logger.error("Media expiry cleanup failed", err));
+    await privatePhotos.purgeReviewedPhotos().catch(err => logger.error("Private photo cleanup failed", err));
   };
   await cleanup();
   setInterval(cleanup, 30000).unref();

@@ -5,10 +5,12 @@ const { authenticateToken } = require("./auth");
 const eligibility = require("./eligibility");
 const logger = require("./logger");
 const { visibleTo } = require("./demoAudience");
+const { lockSharedPhoto } = require("./privatePhotos");
 const { findMatch, lockPair, notifyRemoval, pairMatches } = require("./memberSafety");
 
 const router = express.Router();
 const reasons = new Set(["harassment", "scam", "impersonation", "inappropriate", "underage", "other"]);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const validId = value => typeof value === "string" && value.length > 0 && value.length <= 255;
 const unavailable = res => res.status(404).json({ error: "That profile or conversation is unavailable." });
 const readOnlyDemo = res => res.status(403).json({ error: "Demo personas keep their pre-matched connection. Sign up to block or unmatch." });
@@ -62,10 +64,11 @@ async function unmatch(req, res) {
 
 router.post("/reports", authenticateToken, eligibility.requireEligible, async (req, res) => {
   const actor = req.user.id;
-  const { userId, matchId, messageId, reason, details = "" } = req.body ?? {};
+  const { userId, matchId, messageId, privatePhotoId, reason, details = "" } = req.body ?? {};
   if (!reasons.has(reason) || typeof details !== "string" || details.trim().length > 1000 ||
       (matchId != null ? !validId(matchId) : !validId(userId)) || userId === actor ||
-      (messageId != null && (!matchId || !Number.isInteger(messageId) || messageId < 1 || messageId > 2147483647))) {
+      (messageId != null && (!matchId || !Number.isInteger(messageId) || messageId < 1 || messageId > 2147483647)) ||
+      (privatePhotoId != null && (!matchId || typeof privatePhotoId !== "string" || !UUID.test(privatePhotoId)))) {
     return res.status(400).json({ error: "Choose a report reason and enter up to 1,000 characters." });
   }
   const description = details.trim();
@@ -83,18 +86,20 @@ router.post("/reports", authenticateToken, eligibility.requireEligible, async (r
       const message = messageId == null ? null : (await q(`SELECT id, body, kind, created_at FROM messages
         WHERE id = $1 AND match_id = $2 AND sender_id = $3`, [messageId, match.id, target])).rows[0];
       if (messageId != null && !message) return null;
+      // Locks the photo, so its owner cannot delete the evidence while the report is being saved.
+      if (privatePhotoId != null && !(await lockSharedPhoto(q, privatePhotoId, actor, target))) return null;
 
-      const params = [actor, target, matchId ?? null, messageId ?? null, reason, description];
+      const params = [actor, target, matchId ?? null, messageId ?? null, reason, description, privatePhotoId ?? null];
       const existing = await q(`SELECT id FROM user_reports WHERE reporter_id = $1 AND reported_id = $2
         AND match_id IS NOT DISTINCT FROM $3 AND message_id IS NOT DISTINCT FROM $4
-        AND reason = $5 AND details = $6 AND reviewed_at IS NULL`, params);
+        AND reason = $5 AND details = $6 AND private_photo_id IS NOT DISTINCT FROM $7::uuid AND reviewed_at IS NULL`, params);
       if (existing.rowCount) return { id: existing.rows[0].id, duplicate: true };
       const count = await q("SELECT count(*)::int AS total FROM user_reports WHERE reporter_id = $1 AND created_at > now() - interval '1 day'", [actor]);
       if (count.rows[0].total >= 10) return { limited: true };
 
       const id = randomUUID();
-      await q(`INSERT INTO user_reports (reporter_id, reported_id, match_id, message_id, reason, details, id, evidence, is_demo, demo_room_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [...params, id, { profile, message }, !!req.account.is_demo, req.account.demo_room_id ?? null]);
+      await q(`INSERT INTO user_reports (reporter_id, reported_id, match_id, message_id, reason, details, private_photo_id, id, evidence, is_demo, demo_room_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [...params, id, { profile, message }, !!req.account.is_demo, req.account.demo_room_id ?? null]);
       return { id };
     });
     if (!result) return unavailable(res);

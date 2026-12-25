@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight, Expand, Heart, ImageOff, MessageSquare, Shie
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Profile } from "@/lib/types";
 import { SafetyActions } from "./SafetyActions";
+import { MatchPrivatePhotos } from "./MatchPrivatePhotos";
 import { useAppStore } from "@/lib/store";
 import { LANGUAGE_LABELS } from "@/lib/discovery";
 import { INTENTION_LABELS } from "@/lib/onboardingApi";
@@ -26,18 +27,20 @@ interface Props {
   onClose: () => void;
   onLike?: (profile: Profile) => void;
   onMessage?: (profile: Profile) => void;
+  /** Set only when opened from a chat with this match: shows the private photo section. */
+  matchId?: string;
 }
 
-export function ProfileDetailsModal({ profile, onClose, onLike, onMessage }: Props) {
+export function ProfileDetailsModal({ profile, onClose, onLike, onMessage, matchId }: Props) {
   // Unmount the gallery between profiles so photo/error state never leaks to the next person.
   return (
     <Modal visible={!!profile} transparent animationType="slide" onRequestClose={onClose}>
-      {profile && <ProfileDetails key={profile.id} profile={profile} onClose={onClose} onLike={onLike} onMessage={onMessage} />}
+      {profile && <ProfileDetails key={profile.id} profile={profile} onClose={onClose} onLike={onLike} onMessage={onMessage} matchId={matchId} />}
     </Modal>
   );
 }
 
-function ProfileDetails({ profile, onClose, onLike, onMessage }: Props & { profile: Profile }) {
+function ProfileDetails({ profile, onClose, onLike, onMessage, matchId }: Props & { profile: Profile }) {
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const [photoIndex, setPhotoIndex] = useState(() => {
@@ -53,7 +56,7 @@ function ProfileDetails({ profile, onClose, onLike, onMessage }: Props & { profi
   const photos = (profile.photos || []).filter(Boolean);
   const photo = photos[photoIndex];
   const generatedGalleryPhoto = photo?.includes("profile-galleries");
-  const sample = (profile.id.startsWith("demo-") && profile.id.includes("-showcase-")) ||
+  const sample = (profile.id.startsWith("demo-") && (profile.id.includes("-showcase-") || profile.id.endsWith("-ivy"))) ||
     profile.id.startsWith("seed-showcase-");
   const age = profile.age ?? profileAge(profile.birthdate);
   const sheetWidth = Math.min(width, MAX_APP_WIDTH);
@@ -116,6 +119,7 @@ function ProfileDetails({ profile, onClose, onLike, onMessage }: Props & { profi
               {profile.is_online && <Text style={styles.online}>Online now</Text>}
             </View>
             {(sample || generatedGalleryPhoto) && <Text style={styles.sample}>{sample ? "Fictional demo profile · AI-generated photo" : "AI-generated additional photo"}</Text>}
+            {matchId && <MatchPrivatePhotos matchId={matchId} userId={profile.id} name={profile.name} onLeave={onClose} />}
             <Text accessibilityRole="header" style={styles.heading}>About Me</Text>
             <Text style={styles.bio}>{profile.bio || "This person hasn't added a bio yet."}</Text>
             <Text accessibilityRole="header" style={styles.heading}>Personal Details</Text>

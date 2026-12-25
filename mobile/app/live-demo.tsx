@@ -7,6 +7,8 @@ import { PrimaryButton, GhostButton } from "@/components/PrimaryButton";
 import { apiJson } from "@/lib/api";
 import { useAppStore, type LiveDemoRoom, type LiveDemoStatus } from "@/lib/store";
 
+const PERSONA_NAMES = { alex: "Alex", elena: "Elena", ivy: "Ivy" };
+
 export default function LiveDemoScreen() {
   const insets = useSafeAreaInsets();
   const { getLiveDemoStatus, signInLiveDemo, joinLiveDemo, resetLiveDemo, demoEnded, isInitialized } = useAppStore();
@@ -154,12 +156,12 @@ export default function LiveDemoScreen() {
         <Text accessibilityRole="header" style={styles.title}>{incoming ? "Join a live demo" : "Private live demo"}</Text>
         <Text style={styles.subtitle}>{incoming ?
           "Use the invitation to join the other persona and chat with the host." :
-          "Try Dateza on two devices with Alex and Elena. No sign-up needed."}</Text>
+          "Try Dateza on two devices: Alex chats with Elena or Ivy. No sign-up needed."}</Text>
 
         <View style={styles.steps}>
           <Smartphone size={18} color="#7C5CFF" />
           <Text style={styles.stepsText}>{room ?
-            `You’re ${room.persona === "alex" ? "Alex" : "Elena"}. This room expires ${new Date(room.expiresAt).toLocaleString()}.` :
+            `You’re ${PERSONA_NAMES[room.persona]}. This room expires ${new Date(room.expiresAt).toLocaleString()}.` :
             "Each room has its own chat, profiles and activity. Use sample information only."}</Text>
         </View>
 

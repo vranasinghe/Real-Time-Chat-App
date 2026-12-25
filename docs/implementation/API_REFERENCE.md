@@ -97,6 +97,10 @@ Required to complete: consent accepted, name, verified e-mail (when verification
 | `POST /api/matches/:matchId/messages` `{ body, kind?, client_id? }` | participants only; **403 `unavailable`** if the other participant is no longer eligible (suspended, banned, deleted, …); idempotent by `client_id` |
 | `POST /api/matches/:matchId/read` | |
 | `POST /api/media?purpose=chat\|story[&matchId=]` (raw bytes), `GET /api/media/:id` | 12-hour private media; story media of a member who is no longer eligible is hidden |
+| `GET /api/private-photos`, `POST /api/private-photos` (raw bytes), `DELETE /api/private-photos/:id` | the member's own album: up to 6 photos, 5 MB each (409 `album_full`). A removed photo with an open report is hidden but kept until the report is reviewed. Demo accounts can use every private photo route inside their own room |
+| `GET /api/private-photos/:id` | photo bytes, `private, no-store`: the owner, or a member in an active match the owner shares with; everyone else gets 404 |
+| `GET /api/private-photos/matches/:matchId` | `{ sharing, my_count, partner_sharing, photos }` |
+| `PUT`, `DELETE /api/private-photos/matches/:matchId/share` | share the whole album with this match (409 `album_empty`), or stop; both can be repeated safely |
 | `GET/POST/DELETE /api/stories` | statuses; the feed omits members who are no longer eligible (your own are always shown to you) |
 
 ## Images and misc
@@ -112,7 +116,7 @@ Required to complete: consent accepted, name, verified e-mail (when verification
 
 - Connect with `auth: { token }` (native) or `auth: { ticket }` (web, from `socket-ticket`). The server accepts a connection only for a member who is **eligible** and whose account is **active**; otherwise `connect_error` (`not_eligible` or "Authentication token is invalid or expired").
 - Setting a member to `suspended | banned | deleted | pending_deletion` (`backend/accountStatus.js`) ends every session and **closes every live socket** of that member. `join_room` re-checks eligibility on every call.
-- Events (server → client): `new_message`, `messages_read`, `match_created`, `media_expired`, `stories_changed`, `status_change`.
+- Events (server → client): `new_message`, `messages_read`, `match_created`, `media_expired`, `stories_changed`, `status_change`, `private_photos_changed` (`{ match_id }` only: ask again).
 
 ## Not available yet
 

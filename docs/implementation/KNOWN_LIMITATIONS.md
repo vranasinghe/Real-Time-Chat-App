@@ -15,6 +15,7 @@ Fixed in Phase 1 and no longer limitations: age/eligibility gating (REST and soc
 - **Real e-mail delivery (Resend) is untested.** Production now refuses to start without `RESEND_API_KEY` and `MAIL_FROM` — the next production deploy needs them.
 - **Policy texts are drafts** (version label `draft-1`, no effective date) and need legal review; no re-acceptance flow, no deletion, no data export. Planned: Phase 6.
 - Discovery supports age range, city, spoken language and relationship intention. City is an optional self-declared label and matches case-insensitively. Spelling variants are not resolved. Distance and GPS search are pending. Stored legacy coordinates are not exposed.
+- **Private photo reports need a person to review them.** Nobody is notified; see `PRIVATE_PHOTO_REVIEW_RUNBOOK.md`. Screenshots cannot be prevented, and albums are stored in PostgreSQL (up to 30 MB per member).
 - Uploaded images are not re-encoded (EXIF/GPS survives) and there is **no content moderation of any kind**; profile images are public by id; stories are visible to every eligible member. Planned: Phase 7.
 - Matches carry an `expires_at` that nothing enforces (effectively permanent, matching decision Q1). Planned: Phase 2/4.
 - Notifications are built on the client from stored data; no push, no persistence. Planned: Phase 5.
