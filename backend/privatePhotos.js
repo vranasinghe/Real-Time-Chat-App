@@ -29,11 +29,8 @@ const uploadLimiter = rateLimit({
   message: { error: "Too many uploads. Please try again in a few minutes." },
 });
 
-function membersOnly(req, res, next) {
-  if (req.account.is_demo) return res.status(403).json({ error: "Private photos are available with a member account." });
-  next();
-}
-const member = [authenticateToken, requireEligible, membersOnly];
+// Demo accounts are included: their matches exist only inside their own room, and deleting the room deletes the photos.
+const member = [authenticateToken, requireEligible];
 
 const publicPhoto = ({ id, created_at }) => ({ id, url: `/api/private-photos/${id}`, created_at });
 const unavailable = (res) => res.status(404).json({ error: "This conversation is unavailable." });

@@ -97,7 +97,7 @@ Required to complete: consent accepted, name, verified e-mail (when verification
 | `POST /api/matches/:matchId/messages` `{ body, kind?, client_id? }` | participants only; **403 `unavailable`** if the other participant is no longer eligible (suspended, banned, deleted, …); idempotent by `client_id` |
 | `POST /api/matches/:matchId/read` | |
 | `POST /api/media?purpose=chat\|story[&matchId=]` (raw bytes), `GET /api/media/:id` | 12-hour private media; story media of a member who is no longer eligible is hidden |
-| `GET /api/private-photos`, `POST /api/private-photos` (raw bytes), `DELETE /api/private-photos/:id` | the member's own album: up to 6 photos, 5 MB each (409 `album_full`). A removed photo with an open report is hidden but kept until the report is reviewed. Demo accounts get 403 on every private photo route |
+| `GET /api/private-photos`, `POST /api/private-photos` (raw bytes), `DELETE /api/private-photos/:id` | the member's own album: up to 6 photos, 5 MB each (409 `album_full`). A removed photo with an open report is hidden but kept until the report is reviewed. Demo accounts can use every private photo route inside their own room |
 | `GET /api/private-photos/:id` | photo bytes, `private, no-store`: the owner, or a member in an active match the owner shares with; everyone else gets 404 |
 | `GET /api/private-photos/matches/:matchId` | `{ sharing, my_count, partner_sharing, photos }` |
 | `PUT`, `DELETE /api/private-photos/matches/:matchId/share` | share the whole album with this match (409 `album_empty`), or stop; both can be repeated safely |

@@ -13,6 +13,7 @@ import {
   Modal,
   StyleSheet,
   StatusBar,
+  type TextInputKeyPressEvent,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router, useLocalSearchParams, useFocusEffect } from "expo-router";
@@ -133,6 +134,18 @@ export default function ChatThreadScreen() {
     const sending = sendMessage(matchId, bodyText, "text");
     scrollToNewest();
     await sending;
+  };
+
+  // Computers: Enter sends and Shift+Enter adds a line. Touch keyboards have no Shift+Enter, so there
+  // (native apps and phone browsers) Enter keeps adding a line.
+  const handleKeyPress = (event: TextInputKeyPressEvent) => {
+    if (Platform.OS !== "web") return;
+    const key = event.nativeEvent as unknown as KeyboardEvent;
+    // While an input method (Sinhala, Japanese...) is composing, Enter only confirms the word.
+    if (key.key !== "Enter" || key.shiftKey || key.isComposing || key.keyCode === 229) return;
+    if (!window.matchMedia("(pointer: fine)").matches) return;
+    event.preventDefault();
+    void handleSend();
   };
 
   // Only photo attachments exist. Nothing else may be offered or sent as a placeholder message.
@@ -385,6 +398,7 @@ export default function ChatThreadScreen() {
               placeholderTextColor="#9A8FB8"
               value={text}
               onChangeText={setText}
+              onKeyPress={handleKeyPress}
               style={styles.input}
               maxLength={MAX_MESSAGE_LENGTH}
               multiline

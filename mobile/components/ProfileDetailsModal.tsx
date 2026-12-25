@@ -56,7 +56,7 @@ function ProfileDetails({ profile, onClose, onLike, onMessage, matchId }: Props 
   const photos = (profile.photos || []).filter(Boolean);
   const photo = photos[photoIndex];
   const generatedGalleryPhoto = photo?.includes("profile-galleries");
-  const sample = (profile.id.startsWith("demo-") && profile.id.includes("-showcase-")) ||
+  const sample = (profile.id.startsWith("demo-") && (profile.id.includes("-showcase-") || profile.id.endsWith("-ivy"))) ||
     profile.id.startsWith("seed-showcase-");
   const age = profile.age ?? profileAge(profile.birthdate);
   const sheetWidth = Math.min(width, MAX_APP_WIDTH);

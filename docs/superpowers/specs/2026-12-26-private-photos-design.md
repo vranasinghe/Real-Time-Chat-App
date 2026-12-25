@@ -26,7 +26,7 @@ I take the purpose to be: give matches a reason to keep talking, and let members
 
 - Videos, a different photo selection per match, asking for access, "view once".
 - Screenshot blocking. It cannot work on web, so the app warns instead.
-- Demo accounts and the offline demo. Both hide the feature, and the server refuses demo accounts.
+- The offline demo, which hides the feature. (Live demo accounts were excluded at first; the owner asked for them later on 2026-12-26.)
 - A moderator dashboard and automatic nudity detection.
 - Telling members before a match that someone has private photos.
 
@@ -103,7 +103,7 @@ The migration only adds things, so the destructive-migration guard does not appl
 
 ## API: new `backend/privatePhotos.js`, mounted at `/api/private-photos`
 
-All routes use `authenticateToken` and `requireEligible`. Demo accounts get 403.
+All routes use `authenticateToken` and `requireEligible`. Demo accounts can use them inside their own room.
 
 | Route | Does |
 |---|---|
@@ -152,7 +152,7 @@ Integration tests on the real local PostgreSQL:
 | 7th photo, including parallel uploads | 409, never more than 6 stored |
 | Not an image, or over 5 MB | 400 / 413 |
 | Delete or share using someone else's photo or match | Refused |
-| Demo account | 403 |
+| Demo account | Works inside its own room; deleted with the room |
 | Report, then the owner deletes | Hidden for all, bytes kept until reviewed, then purged |
 | Socket events | Only the affected match is told |
 
@@ -175,4 +175,4 @@ The app has no analytics, so use database counts: the share of matches where som
 
 ## Calls made here, not by the owner
 
-Maximum of 6 and no minimum beyond 1; the album is shared whole, including later photos; the chat line announcing a share; no demo support; keeping reported photos until reviewed.
+Maximum of 6 and no minimum beyond 1; the album is shared whole, including later photos; the chat line announcing a share; keeping reported photos until reviewed.

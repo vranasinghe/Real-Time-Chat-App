@@ -1150,7 +1150,7 @@ test("demo accounts stay usable members when the demo is on (they are finished, 
 
 test("public demo personas browse fictional profiles and cannot swipe real members", async () => {
   const status = await new WebClient().call("GET", "/api/auth/demo/status");
-  assert.deepEqual(status.data.personas.map(p => p.key).sort(), ["alex", "elena"]);
+  assert.deepEqual(status.data.personas.map(p => p.key).sort(), ["alex", "elena", "ivy"]);
   const alex = new NativeClient();
   const login = (await alex.call("POST", "/api/auth/demo", { persona: "alex" })).data;
   alex.token = login.token;
@@ -1459,6 +1459,7 @@ test("the current migrations upgrade a pre-Phase-1 database without changing exi
       "015_discovery_filters.sql",
       "016_private_demo_rooms.sql",
       "017_private_photos.sql",
+      "018_demo_partner.sql",
     ]);
     assert.deepEqual(await db.runMigrations({ dir: MIGRATIONS_DIR, targetPool: pool, databaseUrl, env }), [], "re-running changes nothing");
 
@@ -1509,6 +1510,7 @@ test("the current migrations upgrade a pre-Phase-1 database without changing exi
         "015_discovery_filters.sql",
         "016_private_demo_rooms.sql",
         "017_private_photos.sql",
+        "018_demo_partner.sql",
       ]
     );
   });
@@ -2028,7 +2030,7 @@ test("private photos open only for a match the owner shared with, in one directi
   assert.equal(await photoStatus(c.c, mine.data.url), 404);
 });
 
-test("private photo limits, ownership and demo accounts", async () => {
+test("private photo limits and ownership", async () => {
   const { a, b, matchId } = await matchedPair();
   const outsider = await signUpNative("private-outsider");
   assert.equal((await uploadPrivate(a.c, Buffer.from("this is not an image"))).status, 400);
@@ -2050,11 +2052,47 @@ test("private photo limits, ownership and demo accounts", async () => {
   assert.equal((await db.query("SELECT 1 FROM private_photos WHERE id = $1", [first.data.id])).rowCount, 0, "unreported photos are really deleted");
   assert.equal((await uploadPrivate(a.c)).status, 201, "deleting makes room");
   assert.equal(await photoStatus(a.c, `${PRIVATE}/not-a-uuid`), 404);
+});
 
-  const demo = await createDemo();
-  assert.equal((await demo.client.call("GET", PRIVATE)).status, 403);
-  assert.equal((await uploadPrivate(demo.client)).status, 403);
-  assert.equal((await demo.client.call("PUT", `${PRIVATE}/matches/${demo.room.matchId}/share`)).status, 403);
+test("Ivy is a demo account: she chats with Alex and shares private photos only inside her room", async () => {
+  const ivy = await createDemo("ivy");
+  assert.deepEqual([ivy.room.persona, ivy.room.isHost, ivy.user.name], ["ivy", true, "Ivy (Demo)"]);
+  assert.equal((await ivy.client.call("GET", "/api/auth/demo/current")).data.persona, "ivy");
+  const alex = new NativeClient();
+  const joined = await alex.call("POST", "/api/auth/demo/join", (await ivy.client.call("POST", "/api/auth/demo/invite")).data);
+  assert.equal(joined.status, 200);
+  assert.deepEqual([joined.data.room.persona, joined.data.room.isHost, joined.data.room.matchId], ["alex", false, ivy.room.matchId]);
+  alex.token = joined.data.token;
+  const discovery = (await alex.call("GET", "/api/profiles/discovery?limit=50")).data;
+  assert.ok(discovery.length >= 16);
+  assert.ok(!discovery.some(p => p.name.startsWith("Ivy")), "Ivy is not listed a second time as a sample profile");
+  const conversations = (await alex.call("GET", "/api/matches/conversations")).data;
+  assert.deepEqual(conversations.map(m => m.other_user.name), ["Ivy (Demo)"]);
+  assert.equal((await ivy.client.call("POST", `/api/matches/${ivy.room.matchId}/messages`, { body: "Hi Alex" })).status, 201);
+
+  const album = `${PRIVATE}/matches/${ivy.room.matchId}`;
+  const photo = await uploadPrivate(ivy.client);
+  assert.equal(photo.status, 201, JSON.stringify(photo.data));
+  assert.equal(await photoStatus(alex, photo.data.url), 404, "a demo match alone reveals nothing");
+  assert.equal((await ivy.client.call("PUT", `${album}/share`)).status, 200);
+  assert.equal(await photoStatus(alex, photo.data.url), 200);
+  assert.deepEqual((await alex.call("GET", album)).data.photos.map(p => p.id), [photo.data.id]);
+
+  const otherRoom = await createDemo("ivy");
+  const member = await signUpNative("private-demo-outsider");
+  for (const outsider of [otherRoom.client, member.c]) {
+    assert.equal(await photoStatus(outsider, photo.data.url), 404);
+    assert.equal((await outsider.call("GET", album)).status, 404);
+  }
+  assert.equal((await ivy.client.call("DELETE", `${album}/share`)).status, 200);
+  assert.equal(await photoStatus(alex, photo.data.url), 404);
+
+  const reset = await ivy.client.call("POST", "/api/auth/demo/reset");
+  assert.equal(reset.data.room.persona, "ivy", "a reset keeps Ivy");
+  assert.equal((await db.query("SELECT 1 FROM private_photos WHERE id = $1", [photo.data.id])).rowCount, 0, "reset deletes the photos");
+  for (const persona of ["maya", "toString", ["ivy"], null]) {
+    assert.equal((await new NativeClient().call("POST", "/api/auth/demo", { persona })).status, 400);
+  }
 });
 
 test("private photo changes are announced only to the match they concern", async () => {

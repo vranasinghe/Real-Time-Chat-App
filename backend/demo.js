@@ -18,9 +18,15 @@ const invites = rateLimit({
   message: { error: "Too many demo requests. Try again later." },
 });
 
+const showcasePhotos = p => (p.photo_files ?? [`${p.key}.png`]).map(file => `/public/profiles/${file}`);
+const ivy = catalogue.find(p => p.key === "ivy");
 const PERSONAS = {
-  alex: { name: "Alex (Demo)", birthdate: "1998-03-12", gender: "male", photo: "/public/demo/alex.jpg" },
-  elena: { name: "Elena (Demo)", birthdate: "2000-08-15", gender: "female", photo: "/public/demo/elena.webp" },
+  alex: { name: "Alex (Demo)", birthdate: "1998-03-12", gender: "male", photos: ["/public/demo/alex.jpg"] },
+  elena: { name: "Elena (Demo)", birthdate: "2000-08-15", gender: "female", photos: ["/public/demo/elena.webp"] },
+  ivy: {
+    name: "Ivy (Demo)", birthdate: ivy.birthdate, gender: ivy.gender, height_cm: ivy.height_cm, bio: ivy.bio,
+    interests: ivy.interests, photos: ["/public/demo/ivy.jpg", ...showcasePhotos(ivy)],
+  },
 };
 const sampleDetails = {
   maya: ["Colombo", ["si", "en"], "long_term"],
@@ -29,7 +35,10 @@ const sampleDetails = {
   felix: ["Colombo", ["en"], "short_term"],
 };
 
-const otherPersona = role => role === "alex" ? "elena" : "alex";
+// Every room is Alex plus one partner. The stored persona only says "alex" or "elena" (= the partner);
+// demo_rooms.partner says who the partner is. See migrations/018_demo_partner.sql.
+const storedPersona = role => role === "alex" ? "alex" : "elena";
+const personaIn = (room, stored) => stored === "alex" ? "alex" : room.partner;
 const personaId = (room, role) => `demo-${room}-${role}`;
 const matchId = room => `demo-match-${room}`;
 const demoSocketRoom = room => `live-demo:${room}`;
@@ -52,8 +61,8 @@ function webOrigin() {
   return null;
 }
 
-function roomInfo(room, role) {
-  return { persona: role, isHost: room.host_persona === role, matchId: matchId(room.id), expiresAt: room.expires_at };
+function roomInfo(room, stored) {
+  return { persona: personaIn(room, stored), isHost: room.host_persona === stored, matchId: matchId(room.id), expiresAt: room.expires_at };
 }
 
 function sendDemo(res, room, user) {
@@ -70,20 +79,22 @@ async function loadPersona(q, room, role) {
 
 async function createRoom(q, role) {
   const id = randomUUID();
+  const partner = role === "alex" ? "elena" : role;
   const room = (await q(
-    "INSERT INTO demo_rooms (id, host_persona, expires_at) VALUES ($1, $2, now() + make_interval(hours => $3)) RETURNING *",
-    [id, role, roomHours()]
+    "INSERT INTO demo_rooms (id, host_persona, expires_at, partner) VALUES ($1, $2, now() + make_interval(hours => $3), $4) RETURNING *",
+    [id, storedPersona(role), roomHours(), partner]
   )).rows[0];
-  const profiles = Object.entries(PERSONAS).map(([role, p]) => ({
-    ...p, id: personaId(id, role), persona: role, looking_for: "everyone", photos: [p.photo],
-    bio: "Private live demo persona.", languages: [], interests: [],
+  const profiles = ["alex", partner].map(role => ({
+    bio: "Private live demo persona.", languages: [], interests: [], ...PERSONAS[role],
+    id: personaId(id, role), persona: storedPersona(role), looking_for: "everyone",
   }));
   const participants = profiles.map(p => p.id).sort();
   for (const p of catalogue) {
+    if (p.key === partner) continue; // already in the room as a real chat partner
     const [city, languages, intention] = sampleDetails[p.key] ?? [null, [], null];
     profiles.push({
       ...p, id: `demo-${id}-showcase-${p.key}`,
-      photos: (p.photo_files ?? [`${p.key}.png`]).map(file => `/public/profiles/${file}`),
+      photos: showcasePhotos(p),
       city, languages, intention,
     });
   }
@@ -122,7 +133,7 @@ router.get("/status", (req, res) => {
     enabled: true,
     webOrigin: webOrigin(),
     personas: Object.entries(PERSONAS).map(([key, p]) => ({
-      key, name: p.name, photo: base + p.photo, bio: "Start a private demo as " + key + ".",
+      key, name: p.name, photo: base + p.photos[0], bio: "Start a private demo as " + key + ".",
     })),
   });
 });
@@ -135,7 +146,7 @@ function enabled(req, res, next) {
 
 router.post("/", enabled, invites, async (req, res) => {
   const role = req.body?.persona;
-  if (role !== "alex" && role !== "elena") return res.status(400).json({ error: "Choose Alex or Elena." });
+  if (typeof role !== "string" || !Object.hasOwn(PERSONAS, role)) return res.status(400).json({ error: "Choose Alex, Elena or Ivy." });
   try {
     const { room, user } = await db.withTransaction(q => createRoom(q, role));
     return sendDemo(res, room, user);
@@ -183,7 +194,7 @@ router.post("/join", enabled, invites, async (req, res) => {
         [digest(invite)]
       )).rows[0];
       if (!room) return null;
-      const role = otherPersona(room.host_persona);
+      const role = room.host_persona === "alex" ? room.partner : "alex";
       await q("UPDATE profiles SET token_version = token_version + 1 WHERE id = $1", [personaId(room.id, role)]);
       return { room, user: await loadPersona(q, room.id, role) };
     });
@@ -204,11 +215,11 @@ router.post("/reset", enabled, session.authenticateToken, invites, async (req, r
   try {
     const nextRoom = await db.withTransaction(async q => {
       const removed = await q(
-        "DELETE FROM demo_rooms WHERE id = $1 AND host_persona = $2 AND expires_at > now() RETURNING id",
+        "DELETE FROM demo_rooms WHERE id = $1 AND host_persona = $2 AND expires_at > now() RETURNING partner",
         [demo_room_id, demo_persona]
       );
       if (!removed.rowCount) return null;
-      return createRoom(q, demo_persona);
+      return createRoom(q, personaIn(removed.rows[0], demo_persona));
     });
     if (!nextRoom) return hostOnly(res);
     endSockets(req.app.get("socketio"), demo_room_id);

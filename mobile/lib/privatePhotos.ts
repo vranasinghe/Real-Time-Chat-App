@@ -32,8 +32,8 @@ export async function addPrivatePhoto(photo: PickedImage) {
   return apiJson<PrivatePhoto>(BASE, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body });
 }
 
-/** Private photos need a member account: the live demo and the offline demo do not have them. */
-export const usePrivatePhotosEnabled = () => useAppStore(s => s.session && !s.isDemo && !!s.user && !s.user.is_demo);
+/** Private photos need the backend, so the offline demo does not have them. */
+export const usePrivatePhotosEnabled = () => useAppStore(s => s.session && !s.isDemo && !!s.user);
 
 /** What this match shares, refreshed whenever the server says something changed. Pass undefined to switch it off. */
 export function useMatchPhotos(matchId: string | undefined) {
