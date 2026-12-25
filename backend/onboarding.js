@@ -29,6 +29,7 @@ const session = require("./session");
 const eligibility = require("./eligibility");
 const { POLICY_VERSIONS } = require("./policies");
 const { GENDERS, INTERESTED_IN, INTENTIONS } = require("./auth");
+const { LANGUAGES, parseFilters, profileDiscoveryFields } = require("./discoveryFields");
 
 const router = express.Router();
 router.use(session.authenticateToken);
@@ -46,7 +47,7 @@ const STEPS = [
   { id: "about", required: false },
   { id: "preferences", required: false },
 ];
-const STEP_IDS = new Set(STEPS.map((s) => s.id));
+const STEP_IDS = new Set([...STEPS.map(s => s.id), "connection"]);
 const MAX_PHOTOS = 12;
 const RECOMMENDED_PHOTOS = 3;
 const IMAGE_ID_RE = /^\/api\/images\/([0-9a-f-]{36})$/i;
@@ -72,7 +73,7 @@ async function ownedImageIds(userId, ids) {
 async function loadState(userId) {
   const row = (await db.query("SELECT * FROM profiles WHERE id = $1", [userId])).rows[0];
   if (!row) return null;
-  const prefs = (await db.query("SELECT min_age, max_age FROM user_preferences WHERE user_id = $1", [userId])).rows[0] || {};
+  const prefs = (await db.query("SELECT min_age, max_age, city, language, relationship_intention FROM user_preferences WHERE user_id = $1", [userId])).rows[0] || {};
   const consents = (await db.query("SELECT kind, version FROM privacy_consents WHERE user_id = $1", [userId])).rows;
   const accepted = {
     terms: consents.some((c) => c.kind === "terms" && c.version === POLICY_VERSIONS.terms),
@@ -97,7 +98,6 @@ async function loadState(userId) {
     return confirmed.has(id);
   };
   const steps = STEPS.map((s) => ({ id: s.id, required: s.required, done: done(s.id) }));
-  const next = steps.find((s) => !s.done);
 
   const sure = (id) => completed || confirmed.has(id); // the member has explicitly confirmed this answer
   const dob = row.birthdate ? eligibility.dateOnly(row.birthdate) : null;
@@ -108,6 +108,8 @@ async function loadState(userId) {
     gender: sure("gender") ? row.gender || null : null,
     looking_for: sure("interested_in") ? row.looking_for || null : null,
     relationship_intention: sure("intention") ? row.relationship_intention || null : null,
+    city: row.city ?? null,
+    languages: row.languages ?? [],
     photos: ownPhotos,
     interests: !sure("interests") && sameList(row.interests, LEGACY.interests) ? [] : row.interests || [],
     bio: !sure("about") && row.bio === LEGACY.bio ? "" : row.bio || "",
@@ -135,9 +137,10 @@ async function loadState(userId) {
     row,
     state: {
       complete: completed,
-      next_step: next ? next.id : "review",
+      next_step: missing[0] ?? "review",
       steps,
       profile,
+      discovery_filters: parseFilters({}, prefs).filters,
       email: { address: row.email, verified: !!row.email_verified_at, required: emailRequired, delivery_available: mailer.isEnabled() },
       consent: { current_versions: POLICY_VERSIONS, accepted },
       photos: { minimum: 1, recommended: RECOMMENDED_PHOTOS, maximum: MAX_PHOTOS },
@@ -146,7 +149,7 @@ async function loadState(userId) {
       missing,
       can_complete: missing.length === 0,
       eligibility: eligibility.withEligibility(row).eligibility,
-      options: { genders: GENDERS, interested_in: INTERESTED_IN, intentions: INTENTIONS },
+      options: { genders: GENDERS, interested_in: INTERESTED_IN, intentions: INTENTIONS, languages: LANGUAGES },
     },
   };
 }
@@ -230,6 +233,29 @@ const HANDLERS = {
     return true;
   },
 
+  async connection(req, res, { userId }) {
+    const { gender, looking_for } = req.body ?? {};
+    if (!GENDERS.includes(gender) || !INTERESTED_IN.includes(looking_for)) {
+      return fail(res, 400, "invalid_connection", "Choose your gender and who you would like to meet.");
+    }
+    const parsed = profileDiscoveryFields(req.body);
+    if (parsed.error) return fail(res, 400, "invalid_connection", parsed.error);
+    const fields = parsed.fields;
+    const confirmed = ["gender", "interested_in"];
+    if ("relationship_intention" in fields) confirmed.push("intention");
+    await db.query(
+      `UPDATE profiles SET gender = $2, looking_for = $3,
+         city = CASE WHEN $4::boolean THEN $5 ELSE city END,
+         languages = COALESCE($6, languages),
+         relationship_intention = CASE WHEN $7::boolean THEN $8 ELSE relationship_intention END,
+         onboarding_done = ARRAY(SELECT DISTINCT unnest(onboarding_done || $9::text[])),
+         onboarding_step = 'connection' WHERE id = $1`,
+      [userId, gender, looking_for, "city" in fields, fields.city ?? null,
+       fields.languages ?? null, "relationship_intention" in fields, fields.relationship_intention ?? null, confirmed]
+    );
+    return true;
+  },
+
   async intention(req, res, { userId }) {
     const v = req.body?.relationship_intention;
     if (v !== null && !INTENTIONS.includes(v)) return fail(res, 400, "invalid_intention", `Choose one of: ${INTENTIONS.join(", ")}, or skip.`);
@@ -281,18 +307,23 @@ const HANDLERS = {
   },
 
   async preferences(req, res, { userId }) {
-    const min = req.body?.min_age ?? null;
-    const max = req.body?.max_age ?? null;
-    const okAge = (n) => n === null || (Number.isInteger(n) && n >= 18 && n <= 99);
-    if (!okAge(min) || !okAge(max) || (min !== null && max !== null && min > max)) {
-      return fail(res, 400, "invalid_preferences", "Choose an age range between 18 and 99, with the minimum not above the maximum.");
-    }
-    await db.query(
-      `INSERT INTO user_preferences (user_id, min_age, max_age, updated_at) VALUES ($1, $2, $3, NOW())
-       ON CONFLICT (user_id) DO UPDATE SET min_age = EXCLUDED.min_age, max_age = EXCLUDED.max_age, updated_at = NOW()`,
-      [userId, min, max]
-    );
-    await db.query(`UPDATE profiles SET ${confirm("preferences").done} WHERE id = $1`, [userId]);
+    const error = await db.withTransaction(async q => {
+      await q("SELECT id FROM profiles WHERE id = $1 FOR NO KEY UPDATE", [userId]);
+      const saved = (await q("SELECT * FROM user_preferences WHERE user_id = $1", [userId])).rows[0];
+      const { filters, error } = parseFilters(req.body ?? {}, saved);
+      if (error) return error;
+      await q(
+        `INSERT INTO user_preferences (user_id, min_age, max_age, city, language, relationship_intention)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (user_id) DO UPDATE SET min_age = EXCLUDED.min_age, max_age = EXCLUDED.max_age,
+           city = EXCLUDED.city, language = EXCLUDED.language, relationship_intention = EXCLUDED.relationship_intention,
+           updated_at = NOW()`,
+        [userId, filters.min_age, filters.max_age, filters.city, filters.language, filters.relationship_intention]
+      );
+      await q(`UPDATE profiles SET ${confirm("preferences").done} WHERE id = $1`, [userId]);
+      return null;
+    });
+    if (error) return fail(res, 400, "invalid_preferences", error);
     return true;
   },
 };

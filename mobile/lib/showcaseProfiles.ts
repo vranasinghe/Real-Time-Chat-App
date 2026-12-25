@@ -34,6 +34,7 @@ const photos: Record<string, number[]> = {
   ivy: [
     require("../assets/profiles/ivy.png"),
     require("../assets/profiles/ivy-boardwalk.png"),
+    require("../assets/profiles/ivy-tennis.png"),
   ],
   claire: [
     require("../assets/profiles/claire.png"),
@@ -42,6 +43,7 @@ const photos: Record<string, number[]> = {
   sadie: [
     require("../assets/profiles/sadie.png"),
     require("../assets/profiles/sadie-market.png"),
+    require("../assets/profiles/sadie-volleyball.png"),
   ],
   brooke: [
     require("../assets/profiles/brooke.png"),
@@ -57,11 +59,13 @@ const photos: Record<string, number[]> = {
     require("../assets/profiles/freya.png"),
     require("../assets/profiles/freya-burgundy.png"),
     require("../assets/profiles/freya-bookshop.png"),
+    require("../assets/profiles/freya-track.png"),
   ],
   margot: [
     require("../assets/profiles/margot.png"),
     require("../assets/profiles/margot-blazer.png"),
     require("../assets/profiles/margot-hotel.png"),
+    require("../assets/profiles/margot-climbing.png"),
   ],
   sienna: [
     require("../assets/profiles/sienna.png"),

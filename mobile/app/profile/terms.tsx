@@ -13,7 +13,7 @@ const SECTIONS = [
   },
   {
     heading: "3. Treat people with respect",
-    body: "Do not harass, threaten or abuse other members, and do not send spam or unwanted explicit content. Tools to report and block members are not available in the app yet.",
+    body: "Do not harass, threaten or abuse other members, and do not send spam or unwanted explicit content. Open Safety options from a profile or conversation to report or block a member.",
   },
   {
     heading: "4. Your account",

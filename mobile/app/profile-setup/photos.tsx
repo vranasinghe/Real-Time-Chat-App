@@ -75,7 +75,7 @@ export default function PhotosSetupScreen() {
       canNext={photos.length >= 1 && !uploading}
       loading={saving}
       error={error}
-      nextLabel={photos.length >= recommended ? "Continue" : `Continue (${photos.length}/${recommended})`}
+      nextLabel="Review profile"
     >
       <View className="flex-row flex-wrap" style={{ marginHorizontal: -6 }}>
         {Array.from({ length: slots }).map((_, i) => {

@@ -43,9 +43,18 @@ export default function RootLayout() {
   const isInitialized = useAppStore((state) => state.isInitialized);
   const profileSetupComplete = useAppStore((state) => state.profileSetupComplete);
   const isDemo = useAppStore((state) => state.isDemo);
+  const demoEnded = useAppStore(state => state.demoEnded);
+  const demoExpiry = useAppStore(state => state.user?.demo_expires_at);
+  const expireLiveDemo = useAppStore(state => state.expireLiveDemo);
   const segments = useSegments();
   const navState = useRootNavigationState();
   const router = useRouter();
+  useEffect(() => {
+    if (!demoExpiry) return;
+    const delay = Math.max(0, Date.parse(demoExpiry) - Date.now());
+    const timer = setTimeout(() => void expireLiveDemo(), delay);
+    return () => clearTimeout(timer);
+  }, [demoExpiry, expireLiveDemo]);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {
@@ -100,8 +109,8 @@ export default function RootLayout() {
     if (!navState?.key || !isInitialized || session) return;
     const first = String(segments[0] ?? "");
     const publicRoots = ["", "index", "onboarding", "auth", "live-demo", "demo", "auth-callback", "+not-found"];
-    if (!publicRoots.includes(first)) router.replace("/");
-  }, [navState?.key, isInitialized, session, segments, router]);
+    if (!publicRoots.includes(first)) router.replace(demoEnded ? "/live-demo" : "/");
+  }, [navState?.key, isInitialized, session, demoEnded, segments, router]);
 
   // A signed-in member the SERVER does not yet consider eligible (profile not finished, e-mail not
   // verified, ...) only sees profile setup, e-mail verification and the policy pages. This is a courtesy:
@@ -109,7 +118,7 @@ export default function RootLayout() {
   useEffect(() => {
     if (!navState?.key || !isInitialized || !session || isDemo || profileSetupComplete) return;
     const first = String(segments[0] ?? "");
-    const allowed = ["", "index", "profile-setup", "auth", "profile", "auth-callback", "+not-found"];
+    const allowed = ["", "index", "profile-setup", "auth", "profile", "auth-callback", "live-demo", "+not-found"];
     if (!allowed.includes(first)) router.replace("/profile-setup");
   }, [navState?.key, isInitialized, session, isDemo, profileSetupComplete, segments, router]);
 

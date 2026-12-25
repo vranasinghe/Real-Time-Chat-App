@@ -3,6 +3,7 @@
 // The app only shows the steps and sends the answers; it never marks itself complete.
 
 import { apiJson } from "./api";
+import type { DiscoveryFilters } from "./discovery";
 
 export type StepId =
   | "consent"
@@ -11,6 +12,7 @@ export type StepId =
   | "birthday"
   | "gender"
   | "interested_in"
+  | "connection"
   | "intention"
   | "photos"
   | "interests"
@@ -34,6 +36,8 @@ export interface OnboardingState {
     gender: string | null;
     looking_for: string | null;
     relationship_intention: string | null;
+    city: string | null;
+    languages: string[];
     /** Relative image paths ("/api/images/<id>") the member uploaded. */
     photos: string[];
     interests: string[];
@@ -42,6 +46,7 @@ export interface OnboardingState {
     min_age: number | null;
     max_age: number | null;
   };
+  discovery_filters: DiscoveryFilters;
   email: { address: string; verified: boolean; required: boolean; delivery_available: boolean };
   consent: { current_versions: { terms: string; privacy: string }; accepted: { terms: boolean; privacy: boolean } };
   photos: { minimum: number; recommended: number; maximum: number };
@@ -50,7 +55,7 @@ export interface OnboardingState {
   missing: string[];
   can_complete: boolean;
   eligibility: { eligible: boolean; reasons: string[] };
-  options: { genders: string[]; interested_in: string[]; intentions: string[] };
+  options: { genders: string[]; interested_in: string[]; intentions: string[]; languages: string[] };
 }
 
 export const getOnboarding = () => apiJson<OnboardingState>("/api/onboarding", { retry: true });
@@ -67,8 +72,9 @@ export function routeFor(step: StepId | "review"): string {
     case "basics": return "/profile-setup/basics";
     case "verify_email": return "/auth/verify-code";
     case "birthday": return "/profile-setup/birthday";
-    case "gender": return "/profile-setup/gender";
-    case "interested_in": return "/profile-setup/interested-in";
+    case "gender":
+    case "interested_in":
+    case "connection": return "/profile-setup/gender";
     case "intention": return "/profile-setup/intention";
     case "photos": return "/profile-setup/photos";
     case "interests": return "/profile-setup/interests";

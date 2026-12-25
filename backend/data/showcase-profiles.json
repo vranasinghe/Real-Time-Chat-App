@@ -114,7 +114,7 @@
   },
   {
     "key": "ivy",
-    "photo_files": ["ivy.png", "ivy-boardwalk.png"],
+    "photo_files": ["ivy.png", "ivy-boardwalk.png", "ivy-tennis.png"],
     "name": "Ivy Morgan",
     "birthdate": "2000-09-22",
     "gender": "female",
@@ -150,7 +150,7 @@
   },
   {
     "key": "sadie",
-    "photo_files": ["sadie.png", "sadie-market.png"],
+    "photo_files": ["sadie.png", "sadie-market.png", "sadie-volleyball.png"],
     "name": "Sadie Collins",
     "birthdate": "2002-10-01",
     "gender": "female",
@@ -288,7 +288,7 @@
   },
   {
     "key": "freya",
-    "photo_files": ["freya.png", "freya-burgundy.png", "freya-bookshop.png"],
+    "photo_files": ["freya.png", "freya-burgundy.png", "freya-bookshop.png", "freya-track.png"],
     "name": "Freya Walsh",
     "birthdate": "2000-05-18",
     "gender": "female",
@@ -301,7 +301,7 @@
   },
   {
     "key": "margot",
-    "photo_files": ["margot.png", "margot-blazer.png", "margot-hotel.png"],
+    "photo_files": ["margot.png", "margot-blazer.png", "margot-hotel.png", "margot-climbing.png"],
     "name": "Margot Ellis",
     "birthdate": "1995-03-09",
     "gender": "female",

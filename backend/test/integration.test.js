@@ -26,6 +26,7 @@ process.env.JWT_SECRET = "integration-test-secret-integration-test-123";
 process.env.CORS_ORIGIN = "https://app.example.test";
 process.env.NODE_ENV = "test";
 process.env.DEMO_LOGIN_ENABLED = "true";
+process.env.DEMO_RATE_LIMIT = "100000";
 process.env.AUTH_RATE_LIMIT = "100000"; // the many sign-ups below would trip the per-IP limit
 process.env.REGISTER_RATE_LIMIT = "100000";
 process.env.API_RATE_LIMIT = "100000";
@@ -513,7 +514,7 @@ test("protected data routes need credentials; discovery is capped; demo accounts
 
   const demo = await new WebClient().call("POST", "/api/auth/demo", { persona: "alex" });
   assert.equal(demo.status, 200);
-  assert.equal(demo.data.user.id, "demo-alex");
+  assert.equal(demo.data.user.demo_persona, "alex");
 
   const list = await c.call("GET", "/api/profiles/discovery?limit=100000");
   assert.equal(list.status, 200);
@@ -650,7 +651,7 @@ test("with the demo login off: no new demo sessions, and sessions already issued
     // Real members are not affected, and the demo rows are not deleted by turning it off.
     const { c } = await signUpWeb("demo-off-real");
     assert.equal((await c.call("GET", "/api/auth/me")).status, 200);
-    assert.equal((await db.query("SELECT count(*)::int AS n FROM profiles WHERE id = 'demo-alex'")).rows[0].n, 1);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM profiles WHERE id = $1", [login.data.user.id])).rows[0].n, 1);
   } finally {
     config.demoLoginEnabled = original;
   }
@@ -885,6 +886,7 @@ test("onboarding is server-driven: every step persists, it resumes after a resta
   assert.equal(s.next_step, "review");
   assert.deepEqual(s.profile, {
     name: "Renamed", birthdate: REG.birthdate, gender: "non_binary", looking_for: "everyone", relationship_intention: null,
+    city: null, languages: [],
     photos: [mine.data.url], interests: ["Hiking", "Tea"], bio: "Hello", height_cm: null, min_age: 25, max_age: 40,
   });
   await expectClosed(again, "profile_incomplete");
@@ -950,7 +952,8 @@ test("existing accounts keep every record, can still sign in, and must confirm w
   let s = (await legacy.c.call("GET", "/api/onboarding")).data;
   assert.deepEqual(
     { ...s.profile, name: undefined },
-    { name: undefined, birthdate: null, gender: null, looking_for: null, relationship_intention: null, photos: [], interests: [], bio: "", height_cm: null, min_age: null, max_age: null }
+    { name: undefined, birthdate: null, gender: null, looking_for: null, relationship_intention: null,
+      city: null, languages: [], photos: [], interests: [], bio: "", height_cm: null, min_age: null, max_age: null }
   );
   assert.equal(s.steps.filter((x) => x.done).length, 1, "only consent (already accepted at sign-up) counts");
   // ... but nothing was deleted either
@@ -1149,14 +1152,15 @@ test("public demo personas browse fictional profiles and cannot swipe real membe
   const status = await new WebClient().call("GET", "/api/auth/demo/status");
   assert.deepEqual(status.data.personas.map(p => p.key).sort(), ["alex", "elena"]);
   const alex = new NativeClient();
-  alex.token = (await alex.call("POST", "/api/auth/demo", { persona: "alex" })).data.token;
+  const login = (await alex.call("POST", "/api/auth/demo", { persona: "alex" })).data;
+  alex.token = login.token;
   const real = await signUpWeb("demo-audience");
   const list = await alex.call("GET", "/api/profiles/discovery");
   assert.ok(list.data.length >= 16);
-  assert.ok(list.data.every(p => p.id.startsWith("demo-showcase-")));
+  assert.ok(list.data.every(p => p.id.startsWith(`demo-${login.user.demo_room_id}-showcase-`)));
   assert.equal((await real.c.call("GET", "/api/profiles/discovery")).data.some(p => p.id.startsWith("demo-")), false);
   assert.equal((await alex.call("POST", "/api/swipes", { swipee_id: real.user.id, direction: "like" })).status, 404);
-  assert.equal((await real.c.call("POST", "/api/swipes", { swipee_id: "demo-alex", direction: "like" })).status, 404);
+  assert.equal((await real.c.call("POST", "/api/swipes", { swipee_id: login.user.id, direction: "like" })).status, 404);
   assert.equal((await alex.call("POST", "/api/matches", { targetUserId: real.user.id })).status, 404);
   const liked = await alex.call("POST", "/api/swipes", { swipee_id: list.data[0].id, direction: "like" });
   assert.equal(liked.status, 200);
@@ -1448,10 +1452,17 @@ test("the current migrations upgrade a pre-Phase-1 database without changing exi
       "008_showcase_outfit_photos.sql",
       "009_showcase_style_photos.sql",
       "010_showcase_gallery_photos.sql",
+      "011_showcase_sportswear_photos.sql",
+      "012_showcase_beachwear_photos.sql",
+      "013_remove_showcase_beachwear.sql",
+      "014_member_safety.sql",
+      "015_discovery_filters.sql",
+      "016_private_demo_rooms.sql",
     ]);
     assert.deepEqual(await db.runMigrations({ dir: MIGRATIONS_DIR, targetPool: pool, databaseUrl, env }), [], "re-running changes nothing");
 
     const after = await snapshot();
+    assert.ok(after.matches.every(match => match.ended_at === null), "existing matches remain active");
     for (const t of tables) {
       assert.equal(after[t].length, countBefore[t], `${t}: same number of rows`);
       after[t].forEach((row, i) => {
@@ -1490,6 +1501,12 @@ test("the current migrations upgrade a pre-Phase-1 database without changing exi
         "008_showcase_outfit_photos.sql",
         "009_showcase_style_photos.sql",
         "010_showcase_gallery_photos.sql",
+        "011_showcase_sportswear_photos.sql",
+        "012_showcase_beachwear_photos.sql",
+        "013_remove_showcase_beachwear.sql",
+        "014_member_safety.sql",
+        "015_discovery_filters.sql",
+        "016_private_demo_rooms.sql",
       ]
     );
   });
@@ -1596,6 +1613,253 @@ async function uploadMedia(client, bytes, purpose = "story", matchId) {
   });
 }
 const mediaHeaders = client => client.token ? { Authorization: `Bearer ${client.token}` } : { Cookie: client.cookie };
+
+test("short setup resumes at the photo step and skips optional questions", async () => {
+  const member = await signUpWeb("short-setup", { eligible: false });
+  const { c } = member;
+  const { code } = await accountSecurity.issueCode(member.user.id, "verify_email");
+  assert.equal((await c.call("POST", "/api/auth/verify-email/confirm", { code })).status, 200);
+
+  const connection = { gender: "non_binary", looking_for: "everyone", city: "  Sri   Jayawardenepura Kotte  ",
+    languages: ["si", "en", "en"], relationship_intention: "long_term" };
+  assert.equal((await c.call("PATCH", "/api/onboarding/connection", { ...connection, languages: ["bad"] })).status, 400);
+  assert.equal((await c.call("GET", "/api/onboarding")).data.next_step, "gender");
+  const saved = await c.call("PATCH", "/api/onboarding/connection", connection);
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  assert.equal(saved.data.next_step, "photos");
+  assert.equal(saved.data.profile.city, "Sri Jayawardenepura Kotte");
+  assert.deepEqual(saved.data.profile.languages, ["si", "en"]);
+  assert.equal(saved.data.profile.relationship_intention, "long_term");
+  assert.equal((await c.call("POST", "/api/onboarding/complete")).status, 400);
+
+  const resumed = new WebClient();
+  assert.equal((await resumed.call("POST", "/api/auth/login", { email: member.email, password: PASSWORD })).status, 200);
+  assert.equal((await resumed.call("GET", "/api/onboarding")).data.next_step, "photos");
+  const image = await resumed.call("POST", "/api/images", { data: PNG_1PX.toString("base64") });
+  const photos = await resumed.call("PATCH", "/api/onboarding/photos", { photos: [image.data.url] });
+  assert.equal(photos.data.next_step, "review");
+  assert.equal((await resumed.call("POST", "/api/onboarding/complete")).status, 200);
+  assert.equal((await resumed.call("GET", "/api/profiles/discovery")).status, 200);
+});
+
+test("discovery combines saved age, city, language and intention filters before limiting results", async () => {
+  const viewer = await signUpWeb("filter-viewer");
+  const target = await signUpNative("filter-target", { birthdate: dobYearsAgo(26) });
+  const other = await signUpWeb("filter-other", { birthdate: dobYearsAgo(26) });
+  const metadata = { city: "Nugegoda", languages: ["si", "en"], relationship_intention: "long_term" };
+  for (const [m, fields] of [[viewer, { looking_for: "everyone" }], [target, metadata],
+    [other, { ...metadata, relationship_intention: "friendship" }]]) {
+    assert.equal((await m.c.call("POST", "/api/auth/complete-setup", fields)).status, 200);
+  }
+  const settings = { min_age: 26, max_age: 26, city: "  nUGeGoDA ", language: "si", relationship_intention: "long_term" };
+  const saved = await viewer.c.call("PATCH", "/api/onboarding/preferences", settings);
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.discovery_filters.city, "nUGeGoDA");
+  const read = async (query = "") => viewer.c.call("GET", `/api/profiles/discovery${query}`);
+  const filtered = await read("?limit=1");
+  assert.equal(filtered.status, 200);
+  assert.deepEqual(filtered.data.map(p => p.id), [target.user.id]);
+  assert.equal(filtered.data[0].age, 26);
+  assert.equal(filtered.data[0].city, metadata.city);
+  assert.deepEqual(filtered.data[0].languages, metadata.languages);
+  assert.equal(filtered.data[0].relationship_intention, metadata.relationship_intention);
+
+  for (const query of ["?min_age=27&max_age=", "?min_age=&max_age=25", "?city=Kandy", "?language=ta"]) {
+    assert.deepEqual((await read(query)).data, []);
+  }
+  assert.deepEqual((await read("?relationship_intention=friendship")).data.map(p => p.id), [other.user.id]);
+  assert.equal((await read("?min_age=37&max_age=22")).status, 400);
+  assert.equal((await read("?language=xx")).status, 400);
+  assert.equal((await read("?city=Kandy&city=Colombo")).status, 400);
+  const secondSession = new WebClient();
+  await secondSession.call("POST", "/api/auth/login", { email: viewer.email, password: PASSWORD });
+  assert.deepEqual((await secondSession.call("GET", "/api/profiles/discovery")).data.map(p => p.id), [target.user.id]);
+  assert.equal((await viewer.c.call("POST", "/api/safety/blocks", { userId: target.user.id })).status, 200);
+  assert.deepEqual((await read()).data, []);
+});
+
+test("blocking revokes both sides of an open connection, keeps reports private and stops retries", async () => {
+  const { a, b, matchId } = await matchedPair();
+  const sockA = await webSocket(a.c);
+  const sockB = await nativeSocket(b.c);
+  try {
+    const path = `/api/matches/${matchId}`;
+    const post = await b.c.call("POST", `${path}/messages`, { body: "Evidence example" });
+    assert.equal(post.status, 201);
+    const upload = await uploadMedia(b.c, PNG_1PX, "chat", matchId);
+    assert.equal(upload.status, 201);
+    const attachment = await upload.json();
+    const story = await (await uploadMedia(b.c, PNG_1PX)).json();
+    assert.equal((await b.c.call("POST", "/api/stories", { media_id: story.id })).status, 201);
+    assert.equal((await fetch(base + story.url, { headers: mediaHeaders(a.c) })).status, 200);
+
+    const leftA = nextEvent(sockA, "connection_removed");
+    const leftB = nextEvent(sockB, "connection_removed");
+    assert.equal((await a.c.call("POST", "/api/safety/blocks", { userId: b.user.id })).status, 200);
+    assert.deepEqual(await leftA, { match_id: matchId });
+    assert.deepEqual(await leftB, { match_id: matchId });
+    assert.equal((await a.c.call("POST", "/api/safety/blocks", { userId: b.user.id })).status, 200);
+
+    for (const [actor, other] of [[a, b], [b, a]]) {
+      assert.equal((await actor.c.call("GET", "/api/matches")).data.some(m => m.id === matchId), false);
+      assert.equal((await actor.c.call("GET", "/api/profiles/likes-you")).data.some(p => p.id === other.user.id), false);
+      assert.equal((await actor.c.call("GET", `${path}/messages`)).status, 403);
+      assert.equal((await actor.c.call("POST", `${path}/messages`, { body: "Late message" })).status, 403);
+      assert.equal((await actor.c.call("POST", `${path}/read`, { last_read_message_id: post.data.id })).status, 403);
+      assert.equal((await actor.c.call("POST", "/api/swipes/reset", {})).status, 200);
+      assert.equal((await actor.c.call("GET", "/api/profiles/discovery?limit=50")).data.some(p => p.id === other.user.id), false);
+      assert.equal((await actor.c.call("POST", "/api/swipes", { swipee_id: other.user.id, direction: "like" })).status, 404);
+      assert.equal((await actor.c.call("POST", "/api/matches", { targetUserId: other.user.id })).status, 404);
+      assert.equal((await actor.c.call("POST", "/api/matches/quick", { profile_id: other.user.id })).status, 404);
+      assert.equal((await uploadMedia(actor.c, PNG_1PX, "chat", matchId)).status, 403);
+      assert.equal((await fetch(base + attachment.url, { headers: mediaHeaders(actor.c) })).status, 404);
+    }
+    assert.equal((await a.c.call("GET", "/api/stories")).data.some(s => s.user_id === b.user.id), false);
+    assert.equal((await fetch(base + story.url, { headers: mediaHeaders(a.c) })).status, 404);
+
+    const report = { matchId, messageId: post.data.id, reason: "harassment", details: "Sample report" };
+    const created = await a.c.call("POST", "/api/safety/reports", report);
+    assert.equal(created.status, 201);
+    assert.deepEqual(Object.keys(created.data), ["id"]);
+    assert.deepEqual(await a.c.call("POST", "/api/safety/reports", report).then(r => [r.status, r.data]), [200, created.data]);
+    assert.equal((await b.c.call("POST", "/api/safety/reports", report)).status, 404, "cannot report own message");
+    const stored = await db.query("SELECT reporter_id, evidence, is_demo FROM user_reports WHERE id = $1", [created.data.id]);
+    assert.equal(stored.rows[0].reporter_id, a.user.id);
+    assert.equal(stored.rows[0].evidence.message.body, "Evidence example");
+    assert.equal(stored.rows[0].is_demo, false);
+    assert.equal((await b.c.call("GET", `/api/safety/reports/${created.data.id}`)).status, 404);
+  } finally {
+    sockA.disconnect();
+    sockB.disconnect();
+  }
+});
+
+test("unmatching requires membership, retains evidence and prevents rematching", async () => {
+  const { a, b, matchId } = await matchedPair();
+  const stranger = await signUpWeb("unmatch-stranger");
+  const path = `/api/matches/${matchId}`;
+  assert.equal((await stranger.c.call("DELETE", path)).status, 404);
+  assert.equal((await stranger.c.call("POST", "/api/safety/reports", { matchId, reason: "other" })).status, 404);
+  assert.equal((await a.c.call("DELETE", path)).status, 204);
+  assert.equal((await a.c.call("DELETE", path)).status, 204);
+  assert.equal((await b.c.call("GET", `${path}/messages`)).status, 403);
+  assert.equal((await b.c.call("POST", "/api/matches/quick", { profile_id: a.user.id })).status, 404);
+  assert.equal((await b.c.call("POST", "/api/swipes", { swipee_id: a.user.id, direction: "like" })).status, 404);
+  assert.equal((await b.c.call("POST", "/api/safety/reports", { matchId, reason: "other" })).status, 201);
+  assert.equal((await db.query("SELECT 1 FROM user_blocks WHERE blocker_id = $1", [a.user.id])).rowCount, 0);
+});
+
+async function createDemo(persona = "alex") {
+  const client = new NativeClient();
+  const login = await client.call("POST", "/api/auth/demo", { persona });
+  assert.equal(login.status, 200, JSON.stringify(login.data));
+  client.token = login.data.token;
+  return { client, ...login.data };
+}
+
+test("private demos support one-use second-device invites, live chat and isolated discovery and media", async () => {
+  const alex = await createDemo();
+  const visitor = await createDemo("elena");
+  const elena = new NativeClient();
+  const duplicate = new NativeClient();
+  const invitePath = "/api/auth/demo/invite";
+  const joinPath = "/api/auth/demo/join";
+  const oldLink = await alex.client.call("POST", invitePath);
+  const link = await alex.client.call("POST", invitePath);
+  assert.equal(link.status, 200);
+  assert.notEqual(oldLink.data.invite, link.data.invite);
+  assert.equal((await duplicate.call("POST", joinPath, oldLink.data)).status, 410);
+  const joined = await Promise.all([elena.call("POST", joinPath, link.data), duplicate.call("POST", joinPath, link.data)]);
+  assert.deepEqual(joined.map(r => r.status).sort(), [200, 410]);
+  const winner = joined[0].status === 200 ? elena : duplicate;
+  const guest = joined.find(r => r.status === 200).data;
+  winner.token = guest.token;
+  assert.equal(guest.room.persona, "elena");
+  assert.equal(guest.room.isHost, false);
+  assert.equal(guest.room.matchId, alex.room.matchId);
+  assert.notEqual(alex.room.matchId, visitor.room.matchId);
+  assert.equal((await winner.call("POST", invitePath)).status, 403);
+  assert.equal((await winner.call("POST", "/api/auth/demo/reset")).status, 403);
+  assert.equal((await alex.client.call("POST", "/api/safety/blocks", { userId: guest.user.id })).status, 403);
+
+  const filtered = await alex.client.call("GET", "/api/profiles/discovery?city=colombo&language=ta&relationship_intention=friendship");
+  assert.equal(filtered.status, 200, JSON.stringify(filtered.data));
+  assert.deepEqual(filtered.data.map(profile => profile.id), [`demo-${alex.user.demo_room_id}-showcase-hana`]);
+  const unfiltered = await winner.call("GET", "/api/profiles/discovery?limit=50");
+  assert.ok(unfiltered.data.some(profile => profile.id.endsWith("-showcase-isla")));
+  assert.ok(unfiltered.data.every(profile => profile.id.startsWith(`demo-${alex.user.demo_room_id}-`)));
+  const target = filtered.data[0].id;
+  assert.equal((await visitor.client.call("POST", "/api/swipes", { swipee_id: target, direction: "like" })).status, 404);
+  assert.equal((await visitor.client.call("POST", "/api/matches/quick", { profile_id: target })).status, 404);
+  assert.equal((await visitor.client.call("POST", "/api/safety/reports", { userId: target, reason: "other" })).status, 404);
+
+  const path = `/api/matches/${alex.room.matchId}/messages`;
+  const socket = await nativeSocket(winner);
+  try {
+    const incoming = nextEvent(socket, "new_message");
+    const response = await alex.client.call("POST", path, { body: "Only the invited device can see this" });
+    assert.equal(response.status, 201);
+    assert.equal((await incoming).id, response.data.id);
+    assert.equal((await visitor.client.call("GET", path)).status, 403);
+    const report = await winner.call("POST", "/api/safety/reports", { matchId: alex.room.matchId, messageId: response.data.id, reason: "other" });
+    assert.equal(report.status, 201);
+  } finally {
+    socket.disconnect();
+  }
+
+  const photo = await uploadMedia(alex.client, PNG_1PX);
+  assert.equal(photo.status, 201);
+  const media = await photo.json();
+  assert.equal((await alex.client.call("POST", "/api/stories", { media_id: media.id })).status, 201);
+  assert.equal((await fetch(base + media.url, { headers: mediaHeaders(winner) })).status, 200);
+  assert.equal((await fetch(base + media.url, { headers: mediaHeaders(visitor.client) })).status, 404);
+  assert.equal((await visitor.client.call("GET", "/api/stories")).data.some(story => story.user_id === alex.user.id), false);
+  assert.equal((await alex.client.call("POST", "/api/images", { data: PNG_1PX.toString("base64") })).status, 403);
+});
+
+test("reset and expiry revoke both demo credentials, close sockets and purge old room data", async () => {
+  const host = await createDemo("elena");
+  const guest = new NativeClient();
+  const invite = (await host.client.call("POST", "/api/auth/demo/invite")).data;
+  const joined = await guest.call("POST", "/api/auth/demo/join", invite);
+  assert.equal(joined.status, 200);
+  assert.equal(joined.data.room.persona, "alex");
+  guest.token = joined.data.token;
+  const roomId = host.user.demo_room_id;
+  const path = `/api/matches/${host.room.matchId}/messages`;
+  const message = await guest.call("POST", path, { body: "Remove this on reset" });
+  assert.equal(message.status, 201);
+  const report = await host.client.call("POST", "/api/safety/reports", { matchId: host.room.matchId, reason: "other" });
+  assert.equal(report.status, 201);
+  const unusedLink = (await host.client.call("POST", "/api/auth/demo/invite")).data;
+  const guestSocket = await nativeSocket(guest);
+  const ended = nextEvent(guestSocket, "demo_ended");
+  const reset = await host.client.call("POST", "/api/auth/demo/reset");
+  assert.equal(reset.status, 200, JSON.stringify(reset.data));
+  await ended;
+  guestSocket.disconnect();
+  assert.equal((await host.client.call("GET", path)).status, 401);
+  assert.equal((await guest.call("GET", path)).status, 401);
+  assert.equal((await guest.call("POST", "/api/auth/demo/join", unusedLink)).status, 410);
+  assert.equal((await db.query("SELECT 1 FROM demo_rooms WHERE id = $1", [roomId])).rowCount, 0);
+  assert.equal((await db.query("SELECT 1 FROM messages WHERE id = $1", [message.data.id])).rowCount, 0);
+  assert.equal((await db.query("SELECT 1 FROM user_reports WHERE id = $1", [report.data.id])).rowCount, 0);
+
+  host.client.token = reset.data.token;
+  assert.notEqual(reset.data.room.matchId, host.room.matchId);
+  assert.deepEqual((await host.client.call("GET", `/api/matches/${reset.data.room.matchId}/messages`)).data, []);
+  const expiringInvite = (await host.client.call("POST", "/api/auth/demo/invite")).data;
+  const hostSocket = await nativeSocket(host.client);
+  const expired = nextEvent(hostSocket, "demo_ended");
+  const freshId = reset.data.user.demo_room_id;
+  await db.query("UPDATE demo_rooms SET expires_at = now() WHERE id = $1", [freshId]);
+  assert.equal((await host.client.call("GET", "/api/auth/me")).status, 401, "expiry enforced before cleanup");
+  assert.equal((await guest.call("POST", "/api/auth/demo/join", expiringInvite)).status, 410);
+  await require("../demo").cleanupExpiredRooms(io);
+  await expired;
+  hostSocket.disconnect();
+  assert.equal((await db.query("SELECT 1 FROM profiles WHERE demo_room_id = $1", [freshId])).rowCount, 0);
+});
 
 test("chat photo upload is private, shared by socket, idempotent, and unavailable at its 12-hour deadline", async () => {
   const { a, b, matchId } = await matchedPair();

@@ -7,15 +7,20 @@ import { useAppStore } from "@/lib/store";
 import { PrimaryButton } from "@/components/PrimaryButton";
 import { TextField } from "@/components/TextField";
 import { pickProfileImage } from "@/lib/imagePicker";
+import { GENDER_LABELS, INTERESTED_IN_LABELS } from "@/lib/onboardingApi";
+import { ChoiceChips, ProfileDiscoveryFields, type ProfileDiscovery } from "@/components/ProfileDiscoveryFields";
 
 export default function EditProfileScreen() {
   const { user, completeSetup, uploadPhoto } = useAppStore();
   const [photoBusy, setPhotoBusy] = useState(false);
   const [name, setName] = useState(user?.name || "");
   const [bio, setBio] = useState(user?.bio || "");
+  const [details, setDetails] = useState<ProfileDiscovery>({
+    city: user?.city ?? "", languages: user?.languages ?? [], relationship_intention: user?.relationship_intention ?? null,
+  });
   const email = user?.email || ""; // shown for reference; changing the sign-in email is not supported yet
-  const [gender, setGender] = useState(user?.gender || "male");
-  const [lookingFor, setLookingFor] = useState(user?.looking_for || "female");
+  const [gender, setGender] = useState(user?.gender ?? "");
+  const [lookingFor, setLookingFor] = useState(user?.looking_for ?? "");
   const [loading, setLoading] = useState(false);
 
   const handleChangePhoto = async () => {
@@ -45,16 +50,17 @@ export default function EditProfileScreen() {
       await completeSetup({
         name,
         bio,
-        gender,
-        looking_for: lookingFor,
+        ...(gender ? { gender } : {}),
+        ...(lookingFor ? { looking_for: lookingFor } : {}),
+        ...details,
       });
       setLoading(false);
       Alert.alert("Success", "Profile updated successfully!", [
         { text: "OK", onPress: () => router.back() }
       ]);
-    } catch {
+    } catch (error) {
       setLoading(false);
-      Alert.alert("Error", "Failed to update profile");
+      Alert.alert("Could not update profile", error instanceof Error ? error.message : "Please try again.");
     }
   };
 
@@ -130,59 +136,10 @@ export default function EditProfileScreen() {
             autoCapitalize="none"
           />
 
-          {/* Gender selection */}
-          <View className="mb-2">
-            <Text className="text-white/60 font-sans text-xs font-semibold mb-2.5 pl-1 uppercase tracking-wider">
-              My Gender
-            </Text>
-            <View className="flex-row space-x-2.5">
-              {["male", "female"].map((g) => {
-                const isActive = gender === g;
-                return (
-                  <Pressable
-                    key={g}
-                    onPress={() => setGender(g)}
-                    className={`flex-1 py-3.5 rounded-2xl border items-center justify-center ${
-                      isActive ? "bg-primary border-primary" : "bg-bg-surface/30 border-white/5 active:bg-bg-surface/60"
-                    }`}
-                  >
-                    <Text className={`font-sans text-[15px] capitalize ${isActive ? "text-white font-bold" : "text-text-secondary"}`}>
-                      {g}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
+          <ProfileDiscoveryFields value={details} onChange={setDetails} />
 
-          {/* Looking For preferences */}
-          <View className="mb-4">
-            <Text className="text-white/60 font-sans text-xs font-semibold mb-2.5 pl-1 uppercase tracking-wider">
-              Interested In (Looking For)
-            </Text>
-            <View className="flex-row space-x-2.5">
-              {[
-                { value: "male", label: "Men" },
-                { value: "female", label: "Women" },
-                { value: "everyone", label: "Everyone" },
-              ].map((opt) => {
-                const isActive = lookingFor === opt.value;
-                return (
-                  <Pressable
-                    key={opt.value}
-                    onPress={() => setLookingFor(opt.value)}
-                    className={`flex-1 py-3.5 rounded-2xl border items-center justify-center ${
-                      isActive ? "bg-primary border-primary" : "bg-bg-surface/30 border-white/5 active:bg-bg-surface/60"
-                    }`}
-                  >
-                    <Text className={`font-sans text-[14px] ${isActive ? "text-white font-bold" : "text-text-secondary"}`}>
-                      {opt.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
+          <ChoiceChips label="My gender" labels={GENDER_LABELS} values={[gender]} onSelect={setGender} />
+          <ChoiceChips label="I’d like to meet" labels={INTERESTED_IN_LABELS} values={[lookingFor]} onSelect={setLookingFor} />
         </View>
 
         {/* Save button sticky at bottom */}
