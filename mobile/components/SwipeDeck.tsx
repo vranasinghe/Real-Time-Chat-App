@@ -18,6 +18,7 @@ import Animated, {
 import { X, Heart, MessageSquare } from "lucide-react-native";
 import { Profile } from "@/lib/store";
 import { Image } from "expo-image";
+import { profileAge } from "@/components/ProfileDetailsModal";
 import { MAX_APP_WIDTH } from "@/lib/layout";
 
 interface SwipeDeckProps {
@@ -26,9 +27,10 @@ interface SwipeDeckProps {
   onMessagePress: (profile: Profile) => void;
   onViewProfile: (profile: Profile) => void;
   onReset?: () => void;
+  onFilters?: () => void;
 }
 
-export function SwipeDeck({ profiles, onSwipe, onMessagePress, onViewProfile, onReset }: SwipeDeckProps) {
+export function SwipeDeck({ profiles, onSwipe, onMessagePress, onViewProfile, onReset, onFilters }: SwipeDeckProps) {
   const window = useWindowDimensions();
   const SW = Math.min(window.width, MAX_APP_WIDTH);
   const CARD_W = SW - 32;
@@ -115,10 +117,13 @@ export function SwipeDeck({ profiles, onSwipe, onMessagePress, onViewProfile, on
         <View style={styles.emptyIconWrap}>
           <Heart size={32} color="#9A8FB8" />
         </View>
-        <Text style={styles.emptyTitle}>{"That's Everyone!"}</Text>
+        <Text style={styles.emptyTitle}>No profiles to show</Text>
         <Text style={styles.emptyBody}>
-          {"You've seen all profiles nearby. Check back later or start over!"}
+          {onFilters ? "Try widening your filters or check back later." : "Check back later or start over."}
         </Text>
+        {onFilters && <Pressable accessibilityRole="button" onPress={onFilters} style={styles.resetBtn}>
+          <Text style={styles.resetBtnTxt}>Adjust filters</Text>
+        </Pressable>}
         {onReset && (
           <Pressable onPress={onReset} style={styles.resetBtn}>
             <Text style={styles.resetBtnTxt}>🔄  Start Over</Text>
@@ -136,9 +141,7 @@ export function SwipeDeck({ profiles, onSwipe, onMessagePress, onViewProfile, on
       <View style={styles.deckArea}>
         {activeProfiles.map((profile, index) => {
           const isTop = index === 0;
-          const age =
-            new Date().getFullYear() -
-            new Date(profile.birthdate).getFullYear();
+          const age = profile.age ?? profileAge(profile.birthdate);
 
           /* Background cards */
           if (!isTop) {

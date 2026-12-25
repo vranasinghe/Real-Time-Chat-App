@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router, useLocalSearchParams, useFocusEffect } from "expo-router";
 import {
   ArrowLeft,
+  Shield,
   Phone,
   Video,
   Plus,
@@ -33,6 +34,11 @@ import { Image as MediaImage } from "expo-image";
 import { pickProfileImage, PickedImage } from "@/lib/imagePicker";
 import { isMediaActive, uploadEphemeralMedia } from "@/lib/media";
 import { PrivateImage } from "@/components/PrivateImage";
+import { SafetyActions } from "@/components/SafetyActions";
+import { useMatchPhotos, usePrivatePhotosEnabled } from "@/lib/privatePhotos";
+import { ProfileDetailsModal } from "@/components/ProfileDetailsModal";
+import { resolveMediaUrl } from "@/lib/config";
+import type { Profile } from "@/lib/types";
 
 const MAX_MESSAGE_LENGTH = 2000;
 
@@ -62,6 +68,9 @@ export default function ChatThreadScreen() {
   const [pickedPhoto, setPickedPhoto] = useState<PickedImage | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [viewedPhoto, setViewedPhoto] = useState<Message | null>(null);
+  const [safetyMenu, setSafetyMenu] = useState<{ messageId?: number } | null>(null);
+  const unavailable = useAppStore(s => !!matchId && s.closedMatches.includes(matchId));
+  const [viewedProfile, setViewedProfile] = useState<Profile | null>(null);
   useEffect(() => { if (viewedPhoto && !isMediaActive(viewedPhoto)) setViewedPhoto(null); }, [viewedPhoto, allMessages]);
   const listRef = useRef<FlatList<Message>>(null);
 
@@ -70,6 +79,11 @@ export default function ChatThreadScreen() {
 
   const match = matches.find((m) => m.id === matchId);
   const otherUser = match?.other_user;
+  const elena = otherUser?.id.endsWith("-elena") && otherUser.id.startsWith("demo-") ? otherUser : null;
+  const privatePhotos = usePrivatePhotosEnabled();
+  const photosMatchId = privatePhotos && otherUser && !unavailable ? matchId : undefined;
+  const { data: sharedPhotos } = useMatchPhotos(photosMatchId);
+  const canOpenProfile = !!elena || !!photosMatchId;
   const otherLastRead = match?.other_last_read_message_id ?? 0;
 
   const messagesList = useMemo(
@@ -167,6 +181,9 @@ export default function ChatThreadScreen() {
       >
         <Pressable
           disabled={msg.kind !== "image" && (!failed || !msg.client_id)}
+          onLongPress={!isDemo && !isMe && typeof msg.id === "number" ? () => setSafetyMenu({ messageId: Number(msg.id) }) : undefined}
+          accessibilityActions={!isDemo && !isMe && typeof msg.id === "number" ? [{ name: "report", label: "Report message" }] : undefined}
+          onAccessibilityAction={event => { if (event.nativeEvent.actionName === "report") setSafetyMenu({ messageId: Number(msg.id) }); }}
           onPress={() => failed && msg.client_id ? retryMessage(msg.client_id) : msg.kind === "image" && setViewedPhoto(msg)}
           accessibilityRole={failed || msg.kind === "image" ? "button" : undefined}
           accessibilityLabel={failed ? "Message not sent. Tap to retry." : msg.kind === "image" ? "View shared photo" : undefined}
@@ -230,7 +247,22 @@ export default function ChatThreadScreen() {
             </Pressable>
 
             <View style={styles.avatarRow}>
-              <View style={styles.avatarWrap}>
+              <Pressable
+                style={styles.avatarWrap}
+                disabled={!canOpenProfile}
+                accessibilityRole={canOpenProfile ? "button" : undefined}
+                accessibilityLabel={elena ? "View Elena's profile photos" : canOpenProfile ? `View ${otherUser?.name}'s profile` : undefined}
+                onPress={() => {
+                  if (!elena) {
+                    if (otherUser) setViewedProfile(otherUser);
+                    return;
+                  }
+                  setViewedProfile({
+                    ...elena,
+                    photos: [...elena.photos, resolveMediaUrl("/public/profile-galleries/elena-full-length.png")],
+                  });
+                }}
+              >
                 {otherUser?.photos[0] ? (
                   <Image
                     source={{ uri: otherUser.photos[0] }}
@@ -240,7 +272,7 @@ export default function ChatThreadScreen() {
                   <Text style={styles.avatarPlaceholderText}>U</Text>
                 )}
                 {otherUser?.is_online && <View style={styles.onlineDot} />}
-              </View>
+              </Pressable>
               <View>
                 <Text style={styles.headerName}>
                   {otherUser?.name || "Match"}
@@ -252,6 +284,16 @@ export default function ChatThreadScreen() {
             </View>
           </View>
 
+          {user?.is_demo && (
+            <Pressable accessibilityRole="button" onPress={() => router.push("/live-demo")} style={{ padding: 10 }}>
+              <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>Demo room</Text>
+            </Pressable>
+          )}
+          {!isDemo && matchId && (otherUser || unavailable) && (
+            <Pressable accessibilityRole="button" accessibilityLabel="Safety options" onPress={() => setSafetyMenu({})} style={styles.iconBtn}>
+              <Shield size={21} color="#FFFFFF" />
+            </Pressable>
+          )}
           {FEATURES.calls && <View style={styles.headerActions}>
             <Pressable
               onPress={() => router.push("/call/audio")}
@@ -274,8 +316,16 @@ export default function ChatThreadScreen() {
           </View>}
         </View>
 
+        {!!sharedPhotos?.photos.length && otherUser && (
+          <Pressable accessibilityRole="button" onPress={() => setViewedProfile(otherUser)} style={styles.privateLine}>
+            <Text style={styles.privateLineText}>{otherUser.name} shared private photos. <Text style={styles.privateLineLink}>View</Text></Text>
+          </Pressable>
+        )}
+
         {/* Messages: inverted so the newest sits at the bottom and older pages load on scroll up */}
-        {isEmpty ? (
+        {unavailable ? (
+          <View style={styles.emptyWrap}><Text style={styles.emptyText}>This conversation is unavailable.</Text></View>
+        ) : isEmpty ? (
           <View style={styles.emptyWrap}>
             {loadingFirstPage ? (
               <ActivityIndicator color="#7C5CFF" />
@@ -316,7 +366,7 @@ export default function ChatThreadScreen() {
         )}
 
         {/* Input Bar */}
-        <View style={styles.inputBar}>
+        {!unavailable && <View style={styles.inputBar}>
           <Pressable
             onPress={() => setShowAttachmentSheet(true)}
             accessibilityRole="button"
@@ -360,9 +410,19 @@ export default function ChatThreadScreen() {
               fill={text.trim() ? "#FFFFFF" : "none"}
             />
           </Pressable>
-        </View>
+        </View>}
 
-        <Modal visible={pickedPhoto !== null} transparent animationType="fade" onRequestClose={() => !uploadingPhoto && setPickedPhoto(null)}>
+        <Modal visible={!!safetyMenu} transparent animationType="fade" onRequestClose={() => setSafetyMenu(null)}>
+          <View style={safetyStyles.backdrop}>
+            <View style={safetyStyles.sheet} accessibilityViewIsModal>
+              {safetyMenu && <SafetyActions userId={otherUser?.id} matchId={matchId} name={otherUser?.name}
+                messageId={safetyMenu.messageId} closed={unavailable} onClose={() => setSafetyMenu(null)}
+                onConnectionEnded={() => { setSafetyMenu(null); setViewedPhoto(null); setPickedPhoto(null); }} />}
+            </View>
+          </View>
+        </Modal>
+        <ProfileDetailsModal profile={unavailable ? null : viewedProfile} onClose={() => setViewedProfile(null)} matchId={photosMatchId} />
+        <Modal visible={!unavailable && pickedPhoto !== null} transparent animationType="fade" onRequestClose={() => !uploadingPhoto && setPickedPhoto(null)}>
           <View style={[styles.modalOverlay, { padding: 24 }]}>
             <View style={{ width: "100%", maxWidth: 480, borderRadius: 20, backgroundColor: "#1B1035", padding: 20 }}>
               <Text style={{ color: "#FFFFFF", fontSize: 20, fontFamily: "SpaceGrotesk_600SemiBold", marginBottom: 16 }}>Send a photo</Text>
@@ -375,7 +435,7 @@ export default function ChatThreadScreen() {
             </View>
           </View>
         </Modal>
-        <Modal visible={viewedPhoto !== null} transparent animationType="fade" onRequestClose={() => setViewedPhoto(null)}>
+        <Modal visible={!unavailable && viewedPhoto !== null} transparent animationType="fade" onRequestClose={() => setViewedPhoto(null)}>
           <View style={{ flex: 1, backgroundColor: "#07030F", paddingTop: insets.top + 16, paddingBottom: insets.bottom + 16 }}>
             <Pressable accessibilityRole="button" accessibilityLabel="Close photo" onPress={() => setViewedPhoto(null)} style={{ alignSelf: "flex-end", padding: 16 }}><X color="#FFFFFF" size={24} /></Pressable>
             {viewedPhoto && <PrivateImage uri={viewedPhoto.body} style={{ flex: 1 }} contentFit="contain" />}
@@ -383,7 +443,7 @@ export default function ChatThreadScreen() {
         </Modal>
         {/* Attachment Modal */}
         <Modal
-          visible={showAttachmentSheet}
+          visible={!unavailable && showAttachmentSheet}
           animationType="fade"
           transparent={true}
           onRequestClose={() => setShowAttachmentSheet(false)}
@@ -517,6 +577,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.05)",
   },
+
+  privateLine: { minHeight: 44, justifyContent: "center", paddingHorizontal: 16, paddingVertical: 10, backgroundColor: "#1B1035" },
+  privateLineText: { color: "#FFFFFF", fontSize: 14, fontFamily: "Inter_400Regular", textAlign: "center" },
+  privateLineLink: { color: "#C7B8FF", fontFamily: "Inter_600SemiBold", textDecorationLine: "underline" },
 
   // Messages
   messageScroll: { flex: 1, paddingHorizontal: 16 },
@@ -697,4 +761,9 @@ const styles = StyleSheet.create({
     fontSize: 12,
     textAlign: "center",
   },
+});
+
+const safetyStyles = StyleSheet.create({
+  backdrop: { flex: 1, justifyContent: "center", alignItems: "center", padding: 20, backgroundColor: "#000B" },
+  sheet: { width: "100%", maxWidth: 440, maxHeight: "92%", borderRadius: 20, backgroundColor: "#1B1035" },
 });

@@ -7,6 +7,9 @@ export interface Profile {
   email?: string;
   name: string;
   birthdate: string;
+  age?: number;
+  city?: string | null;
+  languages?: string[];
   gender: string;
   looking_for: string;
   bio: string;
@@ -14,6 +17,9 @@ export interface Profile {
   interests: string[];
   photos: string[];
   is_online: boolean;
+  is_demo?: boolean;
+  demo_persona?: "alex" | "elena" | null;
+  demo_expires_at?: string;
   match_percent?: number;
   swipe_message?: string;
   // Account state, as computed by the server for the signed-in member (never trust the client's own idea of it)
@@ -74,6 +80,14 @@ export interface LiveDemoPersona {
 export interface LiveDemoStatus {
   enabled: boolean;
   personas: LiveDemoPersona[];
+  webOrigin?: string | null;
+}
+
+export interface LiveDemoRoom {
+  persona: "alex" | "elena";
+  isHost: boolean;
+  matchId: string;
+  expiresAt: string;
 }
 
 export interface ThreadState {

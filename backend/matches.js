@@ -6,18 +6,21 @@ const { authenticateToken } = require("./auth");
 const { emitToMatch } = require("./realtime");
 const eligibility = require("./eligibility");
 const { requireEligible } = eligibility;
+const { activeMatch, canConnect, findMatch, lockPair } = require("./memberSafety");
+const { visibleTo } = require("./demoAudience");
+const { unmatch } = require("./safetyRoutes");
 
 // Is this member a visible, eligible member right now? (Used for the OTHER side of a conversation.)
-async function isEligibleMember(userId) {
-  const r = await db.query(`SELECT 1 FROM profiles p WHERE p.id = $1 AND ${eligibility.candidateSql("p")}`, [userId]);
+async function isEligibleMember(userId, query = db.query) {
+  const r = await query(`SELECT 1 FROM profiles p WHERE p.id = $1 AND ${eligibility.candidateSql("p")}`, [userId]);
   return r.rows.length > 0;
 }
 
 const router = express.Router();
 
 // Two users may only be matched once they have both swiped like/super on each other
-async function hasMutualLike(userA, userB) {
-  const result = await db.query(
+async function hasMutualLike(query, userA, userB) {
+  const result = await query(
     `SELECT 1 FROM swipes
      WHERE swiper_id = $1 AND swipee_id = $2 AND direction IN ('like', 'super')
        AND EXISTS (
@@ -34,15 +37,6 @@ const DEFAULT_PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 100;
 const MESSAGE_KINDS = new Set(["text", "image", "location"]);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-// Returns the match row if `userId` is a participant, otherwise null
-async function getMatchForUser(matchId, userId) {
-  const result = await db.query(
-    "SELECT id, user_a, user_b FROM matches WHERE id = $1 AND (user_a = $2 OR user_b = $2)",
-    [matchId, userId]
-  );
-  return result.rows[0] || null;
-}
 
 // Route: Conversation list — every match with the other user's profile, the last
 // message, my unread count and how far the other user has read, in ONE query.
@@ -81,7 +75,7 @@ async function listConversations(req, res) {
            AND (expires_at IS NULL OR expires_at > NOW())
            AND id > COALESCE(my_read.last_read_message_id, 0)
        ) uc ON true
-       WHERE m.user_a = $1 OR m.user_b = $1
+       WHERE (m.user_a = $1 OR m.user_b = $1) AND ${activeMatch("m")}
        ORDER BY COALESCE((lm.last_message->>'created_at')::timestamptz, m.created_at) DESC`,
       [userId]
     );
@@ -96,74 +90,50 @@ async function listConversations(req, res) {
 router.get("/", authenticateToken, requireEligible, listConversations);
 router.get("/conversations", authenticateToken, requireEligible, listConversations);
 
-// Route: Create a quick match (for direct messaging from explore/likes tabs)
-router.post("/", authenticateToken, requireEligible, async (req, res) => {
+// Both message shortcuts use the same eligibility, audience and pair checks.
+async function quickMatch(req, res) {
   const userId = req.user.id;
-  const { targetUserId } = req.body;
-
-  if (!targetUserId) {
-    return res.status(400).json({ error: "targetUserId is required" });
+  const target = req.path === "/quick" ? req.body?.profile_id : req.body?.targetUserId;
+  if (typeof target !== "string" || !target || target.length > 255 || target === userId) {
+    return res.status(400).json({ error: "Choose another member." });
   }
 
   try {
-    const audience = await db.query("SELECT 1 FROM profiles WHERE id = $1 AND is_demo = $2", [targetUserId, !!req.account.is_demo]);
-    if (!audience.rows.length) return res.status(404).json({ error: "That profile is not available" });
-    // Sort user_a and user_b
-    const user_a = userId < targetUserId ? userId : targetUserId;
-    const user_b = userId < targetUserId ? targetUserId : userId;
+    const result = await db.withTransaction(async q => {
+      await lockPair(q, userId, target);
+      const other = (await q(
+        `SELECT id, name, photos, birthdate, bio, gender, looking_for, interests, is_online
+         FROM profiles p WHERE id = $1 AND ${visibleTo("$2", "p")} AND ${canConnect("$2", "p.id")}`,
+        [target, userId]
+      )).rows[0];
+      if (!other) return { status: 404, data: { error: "That profile is not available" } };
 
-    // Check if match already exists
-    const existing = await db.query(
-      "SELECT * FROM matches WHERE user_a = $1 AND user_b = $2",
-      [user_a, user_b]
-    );
-
-    let matchRecord;
-    if (existing.rows.length > 0) {
-      matchRecord = existing.rows[0];
-    } else {
-      if (!(await isEligibleMember(targetUserId))) {
-        return res.status(404).json({ error: "That profile is not available" });
+      const [a, b] = [userId, target].sort();
+      let match = (await q("SELECT * FROM matches WHERE user_a = $1 AND user_b = $2", [a, b])).rows[0];
+      if (!match) {
+        if (!(await isEligibleMember(target, q))) return { status: 404, data: { error: "That profile is not available" } };
+        if (!(await hasMutualLike(q, userId, target))) {
+          return { status: 403, data: { error: "You can only start a chat once you've both liked each other" } };
+        }
+        const inserted = await q(
+          `INSERT INTO matches (id, user_a, user_b, expires_at)
+           VALUES ($1, $2, $3, now() + interval '1 day')
+           ON CONFLICT (user_a, user_b) DO NOTHING RETURNING *`,
+          ["match_" + crypto.randomUUID(), a, b]
+        );
+        match = inserted.rows[0] ?? (await q("SELECT * FROM matches WHERE user_a = $1 AND user_b = $2", [a, b])).rows[0];
       }
-      const mutual = await hasMutualLike(userId, targetUserId);
-      if (!mutual) {
-        return res.status(403).json({ error: "You can only start a chat once you've both liked each other" });
-      }
-
-      const matchId = "match_" + crypto.randomUUID();
-      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
-      const insert = await db.query(
-        `INSERT INTO matches (id, user_a, user_b, expires_at)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (user_a, user_b) DO NOTHING
-         RETURNING *`,
-        [matchId, user_a, user_b, expiresAt]
-      );
-      matchRecord = insert.rows[0];
-      if (!matchRecord) {
-        // Lost the race to a concurrent request — fetch the row it created
-        const raced = await db.query("SELECT * FROM matches WHERE user_a = $1 AND user_b = $2", [user_a, user_b]);
-        matchRecord = raced.rows[0];
-      }
-    }
-
-    // Populate other user details
-    const otherUserResult = await db.query(
-      "SELECT id, name, photos, birthdate, bio, gender, looking_for, interests, is_online FROM profiles WHERE id = $1",
-      [targetUserId]
-    );
-
-    const matchResponse = {
-      ...matchRecord,
-      other_user: otherUserResult.rows[0]
-    };
-
-    res.status(200).json(matchResponse);
+      return { status: 200, data: { ...match, other_user: other } };
+    });
+    res.status(result.status).json(result.data);
   } catch (err) {
     logger.error("Create quick match error:", err);
     res.status(500).json({ error: "Internal server error creating match" });
   }
-});
+}
+router.post("/", authenticateToken, requireEligible, quickMatch);
+router.post("/quick", authenticateToken, requireEligible, quickMatch);
+router.delete("/:matchId", authenticateToken, requireEligible, unmatch);
 
 // Route: Get one page of messages for a match, oldest-first.
 //   ?limit=N      page size (default 50, max 100)
@@ -180,7 +150,7 @@ router.get("/:matchId/messages", authenticateToken, requireEligible, async (req,
   }
 
   try {
-    if (!(await getMatchForUser(matchId, userId))) {
+    if (!(await findMatch(db.query, matchId, userId))) {
       return res.status(403).json({ error: "Access denied to this match thread" });
     }
 
@@ -227,48 +197,49 @@ router.post("/:matchId/messages", authenticateToken, requireEligible, async (req
   }
 
   try {
-    const match = await getMatchForUser(matchId, userId);
-    if (!match) {
-      return res.status(403).json({ error: "Access denied to this match thread" });
-    }
-    // A member who is suspended, banned, deleted or not eligible any more cannot receive messages either.
-    const otherId = match.user_a === userId ? match.user_b : match.user_a;
-    if (!(await isEligibleMember(otherId))) {
-      return res.status(403).json({ error: "This conversation is not available.", code: "unavailable" });
-    }
-
-    let mediaId = null;
-    let expiresAt = null;
-    if (messageKind === "image") {
-      const photoId = body.startsWith("/api/media/") ? body.slice(11) : null;
-      if (!photoId || !UUID_RE.test(photoId)) return res.status(400).json({ error: "Upload your chat photo first." });
-      const photo = await db.query("SELECT id, expires_at FROM ephemeral_media WHERE id = $1 AND owner_id = $2 AND match_id = $3 AND purpose = 'chat' AND media_type = 'image' AND expires_at > NOW()", [photoId, userId, matchId]);
-      if (!photo.rows.length) return res.status(400).json({ error: "Photo is unavailable or expired. Upload it again." });
-      mediaId = photo.rows[0].id;
-      expiresAt = photo.rows[0].expires_at;
-    }
-    const result = await db.query(
-      `INSERT INTO messages (match_id, sender_id, body, kind, client_id, media_id, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       ON CONFLICT (client_id) DO NOTHING
-       RETURNING *`,
-      [matchId, userId, body, messageKind, client_id || null, mediaId, expiresAt]
-    );
-
-    if (result.rows.length === 0) {
-      // Retry of a message we already stored: hand back the original
-      const existing = await db.query("SELECT * FROM messages WHERE client_id = $1", [client_id]);
-      const original = existing.rows[0];
-      if (!original || original.sender_id !== userId || original.match_id !== matchId) {
-        return res.status(409).json({ error: "client_id already used" });
+    const outcome = await db.withTransaction(async q => {
+      const match = await findMatch(q, matchId, userId, { lock: true });
+      if (!match) {
+        return { status: 403, data: { error: "Access denied to this match thread" } };
       }
-      return res.status(200).json(original);
-    }
+      // A member who is suspended, banned, deleted or not eligible any more cannot receive messages either.
+      const otherId = match.user_a === userId ? match.user_b : match.user_a;
+      if (!(await isEligibleMember(otherId, q))) {
+        return { status: 403, data: { error: "This conversation is not available.", code: "unavailable" } };
+      }
 
-    const newMessage = result.rows[0];
-    emitToMatch(req.app.get("socketio"), match, "new_message", newMessage);
+      let mediaId = null;
+      let expiresAt = null;
+      if (messageKind === "image") {
+        const photoId = body.startsWith("/api/media/") ? body.slice(11) : null;
+        if (!photoId || !UUID_RE.test(photoId)) return { status: 400, data: { error: "Upload your chat photo first." } };
+        const photo = await q("SELECT id, expires_at FROM ephemeral_media WHERE id = $1 AND owner_id = $2 AND match_id = $3 AND purpose = 'chat' AND media_type = 'image' AND expires_at > NOW()", [photoId, userId, matchId]);
+        if (!photo.rows.length) return { status: 400, data: { error: "Photo is unavailable or expired. Upload it again." } };
+        mediaId = photo.rows[0].id;
+        expiresAt = photo.rows[0].expires_at;
+      }
+      const result = await q(
+        `INSERT INTO messages (match_id, sender_id, body, kind, client_id, media_id, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (client_id) DO NOTHING
+         RETURNING *`,
+        [matchId, userId, body, messageKind, client_id || null, mediaId, expiresAt]
+      );
 
-    res.status(201).json(newMessage);
+      if (result.rows.length === 0) {
+        // Retry of a message we already stored: hand back the original
+        const existing = await q("SELECT * FROM messages WHERE client_id = $1", [client_id]);
+        const original = existing.rows[0];
+        if (!original || original.sender_id !== userId || original.match_id !== matchId) {
+          return { status: 409, data: { error: "client_id already used" } };
+        }
+        return { status: 200, data: original };
+      }
+
+      return { status: 201, data: result.rows[0], match };
+    });
+    if (outcome.match) emitToMatch(req.app.get("socketio"), outcome.match, "new_message", outcome.data);
+    res.status(outcome.status).json(outcome.data);
   } catch (err) {
     logger.error("Post message error:", err);
     res.status(500).json({ error: "Internal server error posting message" });
@@ -287,103 +258,33 @@ router.post("/:matchId/read", authenticateToken, requireEligible, async (req, re
   }
 
   try {
-    const match = await getMatchForUser(matchId, userId);
-    if (!match) {
-      return res.status(403).json({ error: "Access denied to this match thread" });
-    }
+    const outcome = await db.withTransaction(async q => {
+      const match = await findMatch(q, matchId, userId, { lock: true });
+      if (!match) {
+        return { status: 403, data: { error: "Access denied to this match thread" } };
+      }
 
-    // Never point past the newest message in this thread
-    const maxResult = await db.query("SELECT COALESCE(MAX(id), 0) AS max_id FROM messages WHERE match_id = $1", [matchId]);
-    const target = Math.min(requested, Number(maxResult.rows[0].max_id));
+      // Never point past the newest message in this thread
+      const maxResult = await q("SELECT COALESCE(MAX(id), 0) AS max_id FROM messages WHERE match_id = $1", [matchId]);
+      const target = Math.min(requested, Number(maxResult.rows[0].max_id));
 
-    const upsert = await db.query(
-      `INSERT INTO match_reads (match_id, user_id, last_read_message_id, updated_at)
-       VALUES ($1, $2, $3, NOW())
-       ON CONFLICT (match_id, user_id) DO UPDATE
-         SET last_read_message_id = GREATEST(match_reads.last_read_message_id, EXCLUDED.last_read_message_id),
-             updated_at = NOW()
-       RETURNING last_read_message_id`,
-      [matchId, userId, target]
-    );
+      const upsert = await q(
+        `INSERT INTO match_reads (match_id, user_id, last_read_message_id, updated_at)
+         VALUES ($1, $2, $3, NOW())
+         ON CONFLICT (match_id, user_id) DO UPDATE
+           SET last_read_message_id = GREATEST(match_reads.last_read_message_id, EXCLUDED.last_read_message_id),
+               updated_at = NOW()
+         RETURNING last_read_message_id`,
+        [matchId, userId, target]
+      );
 
-    const lastRead = upsert.rows[0].last_read_message_id;
-    emitToMatch(req.app.get("socketio"), match, "messages_read", {
-      match_id: matchId,
-      user_id: userId,
-      last_read_message_id: lastRead,
+      return { status: 200, data: { match_id: matchId, last_read_message_id: upsert.rows[0].last_read_message_id }, match };
     });
-
-    res.status(200).json({ match_id: matchId, last_read_message_id: lastRead });
+    if (outcome.match) emitToMatch(req.app.get("socketio"), outcome.match, "messages_read", { ...outcome.data, user_id: userId });
+    res.status(outcome.status).json(outcome.data);
   } catch (err) {
     logger.error("Mark read error:", err);
     res.status(500).json({ error: "Internal server error marking messages read" });
-  }
-});
-
-// Route: Create a quick match (message shortcut)
-router.post("/quick", authenticateToken, requireEligible, async (req, res) => {
-  const { profile_id } = req.body;
-  const userId = req.user.id;
-
-  if (!profile_id) {
-    return res.status(400).json({ error: "Profile ID is required" });
-  }
-
-  try {
-    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
-
-    const user_a = userId < profile_id ? userId : profile_id;
-    const user_b = userId < profile_id ? profile_id : userId;
-
-    // Check if match already exists
-    const existing = await db.query(
-      "SELECT * FROM matches WHERE user_a = $1 AND user_b = $2",
-      [user_a, user_b]
-    );
-
-    let matchRecord;
-    if (existing.rows.length > 0) {
-      matchRecord = existing.rows[0];
-    } else {
-      if (!(await isEligibleMember(profile_id))) {
-        return res.status(404).json({ error: "That profile is not available" });
-      }
-      const mutual = await hasMutualLike(userId, profile_id);
-      if (!mutual) {
-        return res.status(403).json({ error: "You can only start a chat once you've both liked each other" });
-      }
-
-      const matchId = "match_" + crypto.randomUUID();
-      const insertResult = await db.query(
-        `INSERT INTO matches (id, user_a, user_b, expires_at)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (user_a, user_b) DO NOTHING
-         RETURNING *`,
-        [matchId, user_a, user_b, expiresAt]
-      );
-      matchRecord = insertResult.rows[0];
-      if (!matchRecord) {
-        const raced = await db.query("SELECT * FROM matches WHERE user_a = $1 AND user_b = $2", [user_a, user_b]);
-        matchRecord = raced.rows[0];
-      }
-    }
-
-    // Get profile details
-    const profileRes = await db.query(
-      "SELECT id, name, photos, birthdate, bio, is_online FROM profiles WHERE id = $1",
-      [profile_id]
-    );
-
-    const otherUser = profileRes.rows[0];
-    const matchObj = {
-      ...matchRecord,
-      other_user: otherUser
-    };
-
-    res.status(200).json(matchObj);
-  } catch (err) {
-    logger.error("Create quick match error:", err);
-    res.status(500).json({ error: "Internal server error creating match" });
   }
 });
 

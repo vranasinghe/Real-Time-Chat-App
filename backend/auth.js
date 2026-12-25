@@ -26,7 +26,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 // Values the app offers; the server accepts nothing else.
 const GENDERS = ["male", "female", "non_binary", "other"];
 const INTERESTED_IN = ["male", "female", "everyone"];
-const INTENTIONS = ["long_term", "short_term", "friendship", "figuring_out"];
+const { INTENTIONS, profileDiscoveryFields } = require("./discoveryFields");
 
 // Compared against when the email is unknown, so "no such user" and "wrong password"
 // take the same time and can't be told apart.
@@ -145,7 +145,7 @@ router.post("/login", loginLimiter, async (req, res) => {
   const cleanEmail = email.trim().toLowerCase();
 
   try {
-    const result = await db.query("SELECT * FROM profiles WHERE email = $1", [cleanEmail]);
+    const result = await db.query("SELECT * FROM profiles WHERE email = $1 AND NOT is_demo", [cleanEmail]);
     const user = result.rows[0];
     const passwordMatch = await bcrypt.compare(password.slice(0, 1024), user ? user.password : DUMMY_HASH);
 
@@ -256,7 +256,8 @@ function validateProfileInput(body) {
     // Keep only photos other devices can load: our stored images or web URLs
     out.photos = normalizePhotoList(body.photos);
   }
-  return { fields: out };
+  const discovery = profileDiscoveryFields(body);
+  return discovery.error ? discovery : { fields: { ...out, ...discovery.fields } };
 }
 
 const IMAGE_ID_RE = /^\/api\/images\/([0-9a-f-]{36})$/i;
@@ -283,6 +284,7 @@ async function checkOwnPhotos(userId, requested, current = []) {
 // fields you send are changed, so a client can update just the photos (or bio, ...) without wiping the
 // rest of the profile. It can never complete onboarding, change the date of birth or store a location.
 router.post("/complete-setup", authenticateToken, async (req, res) => {
+  if (req.account.is_demo) return res.status(403).json({ error: "Demo persona profiles are preconfigured." });
   const parsed = validateProfileInput(req.body || {});
   if (parsed.error) {
     return res.status(400).json(parsed.code ? { error: parsed.error, code: parsed.code } : { error: parsed.error });
@@ -303,11 +305,15 @@ router.post("/complete-setup", authenticateToken, async (req, res) => {
            looking_for = COALESCE($2, looking_for), bio = COALESCE($3, bio),
            height_cm = CASE WHEN $4::boolean THEN $5::integer ELSE height_cm END, interests = COALESCE($6, interests),
            photos = COALESCE($7, photos),
-           name = COALESCE($9, name)
+           name = COALESCE($9, name),
+           city = CASE WHEN $10::boolean THEN $11 ELSE city END,
+           languages = COALESCE($12, languages),
+           relationship_intention = CASE WHEN $13::boolean THEN $14 ELSE relationship_intention END
        WHERE id = $8
        RETURNING *`,
       [f.gender ?? null, f.looking_for ?? null, f.bio ?? null, "height_cm" in f, f.height_cm ?? null,
-       f.interests ?? null, f.photos ?? null, userId, f.name ?? null]
+       f.interests ?? null, f.photos ?? null, userId, f.name ?? null,
+       "city" in f, f.city ?? null, f.languages ?? null, "relationship_intention" in f, f.relationship_intention ?? null]
     );
 
     if (result.rows.length === 0) {
@@ -328,7 +334,7 @@ router.get("/me", authenticateToken, async (req, res) => {
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "User profile not found" });
     }
-    res.status(200).json(eligibility.withEligibility(result.rows[0]));
+    res.status(200).json(eligibility.withEligibility({ ...result.rows[0], demo_expires_at: req.account.demo_expires_at ?? undefined }));
   } catch (err) {
     logger.error("fetch profile failed", err);
     res.status(500).json({ error: "Internal server error fetching profile" });

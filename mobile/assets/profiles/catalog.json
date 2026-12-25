@@ -1,6 +1,7 @@
 [
   {
     "key": "maya",
+    "photo_files": ["maya.png", "maya-terrace.png"],
     "name": "Maya Bennett",
     "birthdate": "2001-03-14",
     "gender": "female",
@@ -18,6 +19,7 @@
   },
   {
     "key": "isla",
+    "photo_files": ["isla.png", "isla-tram.png"],
     "name": "Isla Reed",
     "birthdate": "1999-08-15",
     "gender": "female",
@@ -38,7 +40,8 @@
     "photo_files": [
       "amara.png",
       "amara-elegant.png",
-      "amara-lifestyle.png"
+      "amara-lifestyle.png",
+      "amara-ceramics.png"
     ],
     "name": "Amara Patel",
     "birthdate": "1998-02-20",
@@ -57,6 +60,7 @@
   },
   {
     "key": "hana",
+    "photo_files": ["hana.png", "hana-concert.png"],
     "name": "Hana Park",
     "birthdate": "2000-06-25",
     "gender": "female",
@@ -74,6 +78,7 @@
   },
   {
     "key": "sofia",
+    "photo_files": ["sofia.png", "sofia-studio.png"],
     "name": "Sofia Costa",
     "birthdate": "1996-01-08",
     "gender": "female",
@@ -91,6 +96,7 @@
   },
   {
     "key": "naomi",
+    "photo_files": ["naomi.png", "naomi-rehearsal.png"],
     "name": "Naomi Brooks",
     "birthdate": "2002-09-03",
     "gender": "female",
@@ -108,6 +114,7 @@
   },
   {
     "key": "ivy",
+    "photo_files": ["ivy.png", "ivy-boardwalk.png", "ivy-tennis.png"],
     "name": "Ivy Morgan",
     "birthdate": "2000-09-22",
     "gender": "female",
@@ -125,6 +132,7 @@
   },
   {
     "key": "claire",
+    "photo_files": ["claire.png", "claire-museum.png"],
     "name": "Claire Dawson",
     "birthdate": "1996-04-19",
     "gender": "female",
@@ -142,6 +150,7 @@
   },
   {
     "key": "sadie",
+    "photo_files": ["sadie.png", "sadie-market.png", "sadie-volleyball.png"],
     "name": "Sadie Collins",
     "birthdate": "2002-10-01",
     "gender": "female",
@@ -159,6 +168,7 @@
   },
   {
     "key": "brooke",
+    "photo_files": ["brooke.png", "brooke-station.png"],
     "name": "Brooke Hart",
     "birthdate": "1993-01-30",
     "gender": "female",
@@ -275,5 +285,81 @@
     ],
     "is_online": false,
     "match_percent": 70
+  },
+  {
+    "key": "freya",
+    "photo_files": ["freya.png", "freya-burgundy.png", "freya-bookshop.png", "freya-track.png"],
+    "name": "Freya Walsh",
+    "birthdate": "2000-05-18",
+    "gender": "female",
+    "looking_for": "everyone",
+    "height_cm": 160,
+    "bio": "I make ceramics and judge a town by its bakeries. My ideal Saturday is an hour at the pottery wheel, then coffee somewhere with outdoor tables.",
+    "interests": ["Ceramics", "Baking", "Coffee", "Walking"],
+    "is_online": false,
+    "match_percent": 88
+  },
+  {
+    "key": "margot",
+    "photo_files": ["margot.png", "margot-blazer.png", "margot-hotel.png", "margot-climbing.png"],
+    "name": "Margot Ellis",
+    "birthdate": "1995-03-09",
+    "gender": "female",
+    "looking_for": "everyone",
+    "height_cm": 177,
+    "bio": "I design lighting for theaters. On a night off, I like small galleries, jazz shows, and talking over dinner until they start stacking chairs.",
+    "interests": ["Theater", "Art", "Jazz", "Design"],
+    "is_online": false,
+    "match_percent": 85
+  },
+  {
+    "key": "sienna",
+    "photo_files": ["sienna.png", "sienna-denim.png", "sienna-diner.png"],
+    "name": "Sienna Clarke",
+    "birthdate": "1998-07-14",
+    "gender": "female",
+    "looking_for": "everyone",
+    "height_cm": 168,
+    "bio": "I teach dance and keep a running list of the best tacos in town. If there's a flea market or an outdoor concert this weekend, I'm probably going.",
+    "interests": ["Dance", "Food", "Live Music", "Markets"],
+    "is_online": false,
+    "match_percent": 86
+  },
+  {
+    "key": "bianca",
+    "photo_files": ["bianca.png", "bianca-sage.png", "bianca-cinema.png"],
+    "name": "Bianca Russo",
+    "birthdate": "2002-04-26",
+    "gender": "female",
+    "looking_for": "everyone",
+    "height_cm": 166,
+    "bio": "Florist, amateur film photographer, and designated picnic planner. Tell me which movie you wish you could see again for the first time.",
+    "interests": ["Flowers", "Photography", "Picnics", "Cinema"],
+    "is_online": false,
+    "match_percent": 83
+  },
+  {
+    "key": "owen",
+    "name": "Owen Mercer",
+    "birthdate": "1997-02-12",
+    "gender": "male",
+    "looking_for": "everyone",
+    "height_cm": 182,
+    "bio": "I restore old furniture and try a new trail most weekends. I pack a proper lunch for the hike and always bring enough to share.",
+    "interests": ["Woodworking", "Hiking", "Cooking", "Camping"],
+    "is_online": false,
+    "match_percent": 79
+  },
+  {
+    "key": "felix",
+    "name": "Felix Hartley",
+    "birthdate": "1993-06-17",
+    "gender": "male",
+    "looking_for": "everyone",
+    "height_cm": 179,
+    "bio": "I work at a neighborhood bookstore and make a strong espresso. On Sundays I rotate between museum trips, dinner with friends, and losing at chess.",
+    "interests": ["Books", "Coffee", "Museums", "Chess"],
+    "is_online": false,
+    "match_percent": 77
   }
 ]

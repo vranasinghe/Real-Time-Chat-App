@@ -5,9 +5,12 @@ const db = require("./db");
 const logger = require("./logger");
 const { authenticateToken } = require("./auth");
 const { detectImageType, MAX_IMAGE_BYTES } = require("./images");
-const { emitToMatch } = require("./realtime");
+const { emitToMatch, emitToUsers } = require("./realtime");
 const eligibility = require("./eligibility");
 const { requireEligible } = eligibility;
+
+const { sameAudience, visibleTo } = require("./demoAudience");
+const { activeMatch, findMatch, notBlocked } = require("./memberSafety");
 
 const router = express.Router();
 const storiesRouter = express.Router();
@@ -38,13 +41,10 @@ router.post("/", uploadLimiter, authenticateToken, requireEligible, express.raw(
   if (format.type === "image" && req.body.length > MAX_IMAGE_BYTES) return res.status(413).json({ error: "Photos must be 5 MB or smaller." });
   if (purpose === "chat" && format.type !== "image") return res.status(400).json({ error: "Chat attachments support photos." });
   try {
-    if (purpose === "chat") {
-      const match = await db.query("SELECT id FROM matches WHERE id = $1 AND (user_a = $2 OR user_b = $2)", [matchId, req.user.id]);
-      if (!match.rows.length) return res.status(403).json({ error: "You can only upload photos to your own conversations." });
-    }
     const saved = await db.withTransaction(async query => {
       // Serialize quota checks for simultaneous uploads by the same account.
       await query("SELECT id FROM profiles WHERE id = $1 FOR UPDATE", [req.user.id]);
+      if (purpose === "chat" && !(await findMatch(query, matchId, req.user.id, { lock: true }))) return null;
       const quota = await query("SELECT count(*)::int AS count, COALESCE(SUM(bytes),0)::bigint AS bytes FROM ephemeral_media WHERE owner_id = $1 AND expires_at > NOW()", [req.user.id]);
       if (quota.rows[0].count >= 100 || Number(quota.rows[0].bytes) + req.body.length > 250 * 1024 * 1024) throw new Error("media_quota");
       const result = await query(
@@ -54,6 +54,7 @@ router.post("/", uploadLimiter, authenticateToken, requireEligible, express.raw(
       );
       return result.rows[0];
     });
+    if (!saved) return res.status(403).json({ error: "This conversation is unavailable." });
     res.status(201).json({ ...saved, url: `/api/media/${saved.id}` });
   } catch (err) {
     if (err.message === "media_quota") return res.status(429).json({ error: "Your media storage is full. Try again after older uploads expire." });
@@ -71,10 +72,10 @@ router.get("/:id", authenticateToken, requireEligible, async (req, res) => {
     const result = await db.query(
       `SELECT e.* FROM ephemeral_media e JOIN profiles p ON p.id = e.owner_id
        WHERE e.id = $1 AND e.expires_at > NOW() AND (
-         (e.purpose = 'chat' AND EXISTS (SELECT 1 FROM matches m WHERE m.id = e.match_id AND (m.user_a = $2 OR m.user_b = $2)))
+         (e.purpose = 'chat' AND EXISTS (SELECT 1 FROM matches m WHERE m.id = e.match_id AND (m.user_a = $2 OR m.user_b = $2) AND ${activeMatch("m")}))
          OR (e.purpose = 'story' AND (e.owner_id = $2 OR (EXISTS (SELECT 1 FROM stories s WHERE s.media_id = e.id)
-           AND ${eligibility.candidateSql("p")}
-           AND (p.is_demo = (SELECT v.is_demo FROM profiles v WHERE v.id = $2))))))`,
+           AND ${eligibility.candidateSql("p")} AND ${notBlocked("$2", "p.id")}
+           AND ${visibleTo("$2", "p")}))))`,
       [req.params.id, req.user.id]
     );
     const media = result.rows[0];
@@ -93,11 +94,28 @@ router.get("/:id", authenticateToken, requireEligible, async (req, res) => {
 
 const STORY_FIELDS = `s.id, s.user_id, p.name AS user_name, COALESCE(p.photos[1], '') AS user_avatar,
   '/api/media/' || e.id AS media_url, e.media_type, s.created_at, e.expires_at`;
+
+async function notifyStoryViewers(io, ownerIds) {
+  if (!io || !ownerIds.length) return;
+  const connected = [...new Set([...io.sockets.sockets.values()].map(socket => socket.data.userId))];
+  if (!connected.length) return;
+  try {
+    const viewers = await db.query(`SELECT p.id FROM profiles p WHERE p.id = ANY($1)
+      AND ${eligibility.candidateSql("p")} AND EXISTS (
+        SELECT 1 FROM profiles owner WHERE owner.id = ANY($2)
+          AND ${sameAudience("owner", "p")} AND ${notBlocked("p.id", "owner.id")}
+      )`, [connected, ownerIds]);
+    emitToUsers(io, viewers.rows.map(viewer => viewer.id), "stories_changed");
+  } catch (err) {
+    logger.error("Story notification failed", err);
+  }
+}
+
 storiesRouter.use(authenticateToken, requireEligible);
 storiesRouter.get("/", async (req, res) => {
   try {
     const result = await db.query(`SELECT ${STORY_FIELDS} FROM stories s JOIN ephemeral_media e ON e.id = s.media_id JOIN profiles p ON p.id = s.user_id
-      WHERE e.expires_at > NOW() AND (p.id = $1 OR ${eligibility.candidateSql("p")}) AND (p.is_demo = (SELECT v.is_demo FROM profiles v WHERE v.id = $1))
+      WHERE e.expires_at > NOW() AND ${notBlocked("$1", "p.id")} AND (p.id = $1 OR ${eligibility.candidateSql("p")}) AND ${visibleTo("$1", "p")}
       ORDER BY s.created_at DESC LIMIT 200`, [req.user.id]);
     res.set("Cache-Control", "no-store").json(result.rows);
   } catch (err) { logger.error("story feed failed", err); res.status(500).json({ error: "Could not load statuses." }); }
@@ -112,7 +130,7 @@ storiesRouter.post("/", async (req, res) => {
     const result = await db.query(`SELECT ${STORY_FIELDS} FROM stories s JOIN ephemeral_media e ON e.id = s.media_id JOIN profiles p ON p.id = s.user_id
       WHERE e.id = $1 AND s.user_id = $2 AND e.expires_at > NOW()`, [mediaId, req.user.id]);
     if (!result.rows.length) return res.status(400).json({ error: "Media is unavailable or expired. Upload it again." });
-    req.app.get("socketio")?.emit("stories_changed");
+    if (inserted.rowCount) await notifyStoryViewers(req.app.get("socketio"), [req.user.id]);
     res.status(inserted.rows.length ? 201 : 200).json(result.rows[0]);
   } catch (err) { logger.error("story publish failed", err); res.status(500).json({ error: "Could not publish status." }); }
 });
@@ -121,19 +139,20 @@ storiesRouter.delete("/:id", async (req, res) => {
   try {
     const result = await db.query(`DELETE FROM ephemeral_media WHERE id IN (SELECT media_id FROM stories WHERE id = $1 AND user_id = $2) RETURNING id`, [req.params.id, req.user.id]);
     if (!result.rows.length) return res.sendStatus(404);
-    req.app.get("socketio")?.emit("stories_changed");
+    await notifyStoryViewers(req.app.get("socketio"), [req.user.id]);
     res.sendStatus(204);
   } catch (err) { logger.error("story delete failed", err); res.sendStatus(500); }
 });
 
 async function cleanupExpiredMedia(io) {
   const expired = await db.query(`DELETE FROM messages WHERE expires_at <= NOW() RETURNING id, match_id`);
-  const media = await db.query("DELETE FROM ephemeral_media WHERE expires_at <= NOW() RETURNING id");
+  const media = await db.query("DELETE FROM ephemeral_media WHERE expires_at <= NOW() RETURNING owner_id, purpose");
   for (const matchId of new Set(expired.rows.map(m => m.match_id))) {
-    const match = (await db.query("SELECT * FROM matches WHERE id = $1", [matchId])).rows[0];
+    const match = (await db.query(`SELECT * FROM matches m WHERE id = $1 AND ${activeMatch("m")}`, [matchId])).rows[0];
     emitToMatch(io, match, "media_expired", { match_id: matchId });
   }
-  if (media.rows.length) io?.emit("stories_changed");
+  const owners = [...new Set(media.rows.filter(row => row.purpose === "story").map(row => row.owner_id))];
+  await notifyStoryViewers(io, owners);
   return { messages: expired.rowCount, media: media.rowCount };
 }
 

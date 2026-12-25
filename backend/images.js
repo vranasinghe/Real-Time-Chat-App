@@ -64,6 +64,7 @@ const uploadLimiter = rateLimit({
 // Route: upload an image (larger body limit than the rest of the API)
 // Authenticate BEFORE parsing the large body, so anonymous callers cannot make us read 8 MB
 router.post("/", uploadLimiter, authenticateToken, requireAdult, express.json({ limit: "8mb" }), async (req, res) => {
+  if (req.account.is_demo) return res.status(403).json({ error: "Demo photos can be shared inside chat or statuses." });
   const raw = typeof req.body?.data === "string" ? req.body.data : "";
   const base64 = raw.startsWith("data:") ? raw.slice(raw.indexOf(",") + 1) : raw;
   if (!base64) {

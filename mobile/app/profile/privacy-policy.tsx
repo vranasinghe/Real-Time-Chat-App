@@ -5,7 +5,7 @@ import { LegalDocument } from "@/components/LegalDocument";
 const SECTIONS = [
   {
     heading: "1. What we store about you",
-    body: "Your email address, name, date of birth, gender, who you are interested in, what you are looking for (if you chose to say), photos, interests, bio, height and age range (if you added them), the messages and photos you send in chats, the statuses you post, and your likes and passes. We also store your hashed password (never the password itself), one-time codes used to verify your email or reset your password, and a record of the policy versions you accepted and when.",
+    body: "Your email address, name, date of birth, gender, who you are interested in, what you are looking for (if you chose to say), photos, interests, bio, height and age range (if you added them), the messages and photos you send in chats, your private photos, the statuses you post, and your likes and passes. We also store your hashed password (never the password itself), one-time codes used to verify your email or reset your password, and a record of the policy versions you accepted and when.",
   },
   {
     heading: "2. How it is used",
@@ -13,7 +13,7 @@ const SECTIONS = [
   },
   {
     heading: "3. Who can see it",
-    body: "Other members can see the profile details you added, your photos and your age. Only the people you are matched with can read your messages and chat photos. Chat photos and statuses disappear after 12 hours. Dateza staff can access stored data to operate and secure the service. Verification emails are sent through an email delivery provider. If you sign in with Google, Google tells us your name and verified email address.",
+    body: "Other members can see the profile details you added, your photos and your age. Only the people you are matched with can read your messages and chat photos. Chat photos and statuses disappear after 12 hours. Your private photos can be seen only by the matches you choose to share them with, until you stop sharing, unmatch, block them or remove the photo; anyone who can see a photo could take a screenshot of it. If a private photo is reported, we keep a copy for review even if you remove it. Dateza staff can access stored data to operate and secure the service. Verification emails are sent through an email delivery provider. If you sign in with Google, Google tells us your name and verified email address.",
   },
   {
     heading: "4. Location",

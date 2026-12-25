@@ -15,10 +15,10 @@ function emitToUsers(io, userIds, event, payload) {
   target.emit(event, payload);
 }
 
-// Sends to both participants, plus the legacy per-match room for older clients.
+// Every supported client belongs to its own user room.
 function emitToMatch(io, match, event, payload) {
   if (!io || !match) return;
-  io.to(userRoom(match.user_a)).to(userRoom(match.user_b)).to(match.id).emit(event, payload);
+  emitToUsers(io, [match.user_a, match.user_b], event, payload);
 }
 
 // Closes every live socket of a member (all devices). Used when an account is suspended, banned or

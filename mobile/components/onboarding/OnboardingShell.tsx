@@ -77,15 +77,15 @@ export function OnboardingShell({ step, title, subtitle, children, nextLabel = "
     );
   }
 
-  const ids = state.steps.map((s) => s.id as string).concat("review");
-  const index = Math.max(0, ids.indexOf(step));
+  const ids = ["gender", "photos", "review"];
+  const index = ids.indexOf(step === "interested_in" || step === "connection" ? "gender" : step);
 
   return (
     <SafeAreaView className="flex-1 bg-bg-base">
       <KeyboardAvoid>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, justifyContent: "space-between" }} className="px-6 py-6" showsVerticalScrollIndicator={false}>
           <View className="w-full">
-            <View
+            {index >= 0 && <View
               accessibilityRole="progressbar"
               accessibilityLabel={`Step ${index + 1} of ${ids.length}`}
               accessibilityValue={{ min: 1, max: ids.length, now: index + 1 }}
@@ -95,7 +95,7 @@ export function OnboardingShell({ step, title, subtitle, children, nextLabel = "
               {ids.map((id, i) => (
                 <View key={id} className={`flex-1 h-1.5 rounded-full ${i <= index ? "bg-primary" : "bg-bg-surface border border-white/5"}`} />
               ))}
-            </View>
+            </View>}
 
             <Pressable onPress={back} hitSlop={{ top: 15, bottom: 15, left: 15, right: 15 }} accessibilityRole="button" accessibilityLabel="Go back" className="self-start py-2 active:opacity-60">
               <ArrowLeft size={24} color="#FFFFFF" />

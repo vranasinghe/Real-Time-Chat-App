@@ -3,37 +3,23 @@ import { View, Text, Pressable, ScrollView, TextInput, Alert } from "react-nativ
 import { Image } from "expo-image";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
-import { Search, X, Compass } from "lucide-react-native";
-import { ProfileDetailsModal } from "@/components/ProfileDetailsModal";
+import { Search, X, Compass, SlidersHorizontal } from "lucide-react-native";
+import { DiscoveryFilterDialog } from "@/components/DiscoveryFilterDialog";
+import { ProfileDetailsModal, profileAge } from "@/components/ProfileDetailsModal";
 import { useAppStore, Profile } from "@/lib/store";
-import { Chip } from "@/components/Chip";
-import { Badge } from "@/components/Badge";
 import Animated, { FadeInDown } from "react-native-reanimated";
 
 export default function ExploreScreen() {
-  const { profiles, user, recordSwipe } = useAppStore();
+  const { profiles, user, recordSwipe, isDemo } = useAppStore();
   const [searchQuery, setSearchQuery] = useState("");
-  const [activeFilter, setActiveFilter] = useState("All");
+  const [showFilters, setShowFilters] = useState(false);
   const [selectedProfile, setSelectedProfile] = useState<Profile | null>(null);
 
-  // "Nearby" is hidden until real, consented distance filtering exists: it used to test whether the
-  // profile had coordinates at all, which says nothing about how close anyone is.
-  const filters = ["All", "New", "Recently Active"];
-
-  // Filter profiles based on search query and selected filter
-  const filteredProfiles = profiles.filter((p) => {
-    if (p.id === user?.id) return false;
-    
-    const query = searchQuery.toLowerCase();
-    const matchesSearch = (p.name ?? "").toLowerCase().includes(query) ||
-                          (p.interests ?? []).some(i => (i ?? "").toLowerCase().includes(query));
-
-    if (!matchesSearch) return false;
-
-    if (activeFilter === "New") return true;
-    if (activeFilter === "Recently Active") return p.is_online;
-    return true;
-  });
+  const query = searchQuery.trim().toLowerCase();
+  const filteredProfiles = profiles.filter(profile =>
+    profile.id !== user?.id &&
+    [profile.name, profile.city, ...(profile.interests ?? [])].some(value => value?.toLowerCase().includes(query))
+  );
 
   const handleMessagePress = async (profile: Profile) => {
     setSelectedProfile(null);
@@ -71,7 +57,7 @@ export default function ExploreScreen() {
         <View className="flex-row items-center bg-bg-surface border border-white/5 px-4 py-3.5 rounded-2xl mb-4">
           <Search size={18} color="#9A8FB8" />
           <TextInput
-            placeholder="Search name, interests, tags..."
+            placeholder="Search name, city or interests"
             placeholderTextColor="#9A8FB8"
             value={searchQuery}
             onChangeText={setSearchQuery}
@@ -85,20 +71,11 @@ export default function ExploreScreen() {
           ) : null}
         </View>
 
-        {/* Filter Chips Row */}
-        <View className="mb-6">
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} className="flex-row">
-            {filters.map((filter) => (
-              <View key={filter} className="mr-2.5">
-                <Chip
-                  label={filter}
-                  active={activeFilter === filter}
-                  onPress={() => setActiveFilter(filter)}
-                />
-              </View>
-            ))}
-          </ScrollView>
-        </View>
+        {!isDemo && <Pressable accessibilityRole="button" onPress={() => setShowFilters(true)}
+          className="flex-row self-start items-center gap-2 rounded-full border border-white/15 px-4 py-2.5 mb-4">
+          <SlidersHorizontal size={17} color="#C7B8FF" />
+          <Text className="text-white font-sans font-medium">Filters</Text>
+        </Pressable>}
 
         {/* List of profiles grid (2 columns, 4 rows max) */}
         <ScrollView showsVerticalScrollIndicator={false} className="flex-1">
@@ -125,17 +102,14 @@ export default function ExploreScreen() {
                       </View>
                     )}
 
-                    {/* Frosted Match Badge */}
-                    <View className="absolute top-3 left-3">
-                      <Badge label={`${profile.match_percent}%`} />
-                    </View>
                   </View>
 
                   {/* Profile mini info */}
                   <View className="p-3">
                     <Text className="text-white font-bold font-sans text-base" numberOfLines={1}>
-                      {profile.name}, {new Date().getFullYear() - new Date(profile.birthdate).getFullYear()}
+                      {profile.name}, {profile.age ?? profileAge(profile.birthdate)}
                     </Text>
+                    {profile.city && <Text numberOfLines={1} className="text-text-secondary font-sans text-[13px] mt-1">{profile.city}</Text>}
                   </View>
                 </Pressable>
               </Animated.View>
@@ -144,13 +118,14 @@ export default function ExploreScreen() {
             {filteredProfiles.length === 0 && (
               <View className="w-full py-20 items-center justify-center">
                 <Text className="text-text-secondary font-sans text-center">
-                  No matching profiles found.
+                  {query ? "No profiles match your search." : "No profiles match your current preferences."}
                 </Text>
               </View>
             )}
           </View>
         </ScrollView>
 
+        {showFilters && <DiscoveryFilterDialog onClose={() => setShowFilters(false)} />}
         <ProfileDetailsModal
           profile={selectedProfile}
           onClose={() => setSelectedProfile(null)}

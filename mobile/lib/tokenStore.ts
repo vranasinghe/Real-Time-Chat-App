@@ -2,7 +2,7 @@
 //
 // Native (Android / iOS): the OS secure store (Keystore / Keychain) via expo-secure-store.
 // Web: normally nowhere. The web session is an HttpOnly cookie the browser manages and
-// JavaScript cannot read. The one exception is the shared live demo (Alex / Elena):
+// JavaScript cannot read. The one exception is the private live demo (Alex / Elena):
 // a cookie is shared by every tab, so two personas in two tabs would overwrite each
 // other. Demo sessions on web therefore use a token kept in this tab's sessionStorage.
 
