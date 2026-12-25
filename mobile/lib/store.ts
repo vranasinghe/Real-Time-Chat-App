@@ -201,12 +201,13 @@ function resetRealtime() {
 
 // Wipes everything tied to the signed-in user, in memory and on disk. Used for logout,
 // expired sessions and switching accounts. Never touches the network.
-async function clearSessionLocal() {
+async function clearSessionLocal(demoEnded = false) {
   resetRealtime();
   await clearToken();
   useAppStore.setState({
     user: null,
     session: false,
+    demoEnded,
     token: null,
     isDemo: false,
     socketConnected: false,
@@ -587,8 +588,7 @@ export const useAppStore = create<AppState>()(
       resetLiveDemo: () => establishLiveDemo("/api/auth/demo/reset"),
       expireLiveDemo: async () => {
         if (!get().user?.is_demo || authInFlight) return;
-        await clearSessionLocal();
-        set({ demoEnded: true });
+        await clearSessionLocal(true);
       },
 
       // Uploads a picked photo to the backend, which stores it in the database.

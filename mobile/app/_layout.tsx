@@ -108,6 +108,10 @@ export default function RootLayout() {
   useEffect(() => {
     if (!navState?.key || !isInitialized || session) return;
     const first = String(segments[0] ?? "");
+    if (demoEnded && ["", "index"].includes(first)) {
+      router.replace("/live-demo");
+      return;
+    }
     const publicRoots = ["", "index", "onboarding", "auth", "live-demo", "demo", "auth-callback", "+not-found"];
     if (!publicRoots.includes(first)) router.replace(demoEnded ? "/live-demo" : "/");
   }, [navState?.key, isInitialized, session, demoEnded, segments, router]);

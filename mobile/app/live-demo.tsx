@@ -115,6 +115,24 @@ export default function LiveDemoScreen() {
 
   const goBack = () => router.canGoBack() ? router.back() : router.replace("/");
 
+  if (demoEnded && !incoming) {
+    return (
+      <View style={[styles.screen, { paddingTop: insets.top + 40 }]}>
+        <View style={[styles.content, styles.controls]}>
+          <Text accessibilityRole="header" accessibilityLiveRegion="polite" style={styles.title}>Demo ended</Text>
+          <Text style={styles.subtitle}>
+            This room was reset or expired. Ask the host for a new invite or start your own demo.
+          </Text>
+          <PrimaryButton label="Start a new demo" onPress={() => useAppStore.setState({ demoEnded: false })} />
+          <GhostButton label="Back to welcome" onPress={() => {
+            useAppStore.setState({ demoEnded: false });
+            router.replace("/");
+          }} />
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View style={[styles.screen, { paddingTop: insets.top + 12 }]}>
       <Pressable onPress={goBack} hitSlop={16} style={styles.backBtn} accessibilityRole="button" accessibilityLabel="Go back">
@@ -133,9 +151,6 @@ export default function LiveDemoScreen() {
             "Each room has its own chat, profiles and activity. Use sample information only."}</Text>
         </View>
 
-        {demoEnded && !room && !incoming && <Text accessibilityLiveRegion="polite" style={styles.noticeText}>
-          Your demo ended. Start a new room to try again.
-        </Text>}
         {(loading || !isInitialized) && <ActivityIndicator color="#7C5CFF" />}
         {!loading && status?.enabled === false && (
           <View style={styles.notice}>
