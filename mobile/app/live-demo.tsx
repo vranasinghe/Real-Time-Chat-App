@@ -9,6 +9,27 @@ import { useAppStore, type LiveDemoRoom, type LiveDemoStatus } from "@/lib/store
 
 const PERSONA_NAMES = { alex: "Alex", elena: "Elena", ivy: "Ivy" };
 
+/** Web only. Some browsers, embedded ones above all, refuse the Clipboard API, so fall back to the older copy command. */
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch {
+    // Blocked or not available: try the fallback.
+  }
+  const focused = document.activeElement as HTMLElement | null;
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.select();
+  const copied = document.execCommand("copy");
+  area.remove();
+  focused?.focus();
+  if (!copied) throw new Error("Your browser blocked copying. Select the link above and copy it yourself.");
+}
+
 export default function LiveDemoScreen() {
   const insets = useSafeAreaInsets();
   const { getLiveDemoStatus, signInLiveDemo, joinLiveDemo, resetLiveDemo, demoEnded, isInitialized } = useAppStore();
@@ -110,10 +131,7 @@ export default function LiveDemoScreen() {
 
   const share = () => run(async () => {
     if (Platform.OS === "web") {
-      if (typeof navigator === "undefined" || !navigator.clipboard) {
-        throw new Error("Select the link to copy it.");
-      }
-      await navigator.clipboard.writeText(link);
+      await copyText(link);
       setCopied(true);
     } else {
       await Share.share({ message: link });
