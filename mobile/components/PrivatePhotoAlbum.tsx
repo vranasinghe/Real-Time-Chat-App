@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import { Plus } from "lucide-react-native";
-import { PrivateImage } from "@/components/PrivateImage";
+import { BlurredPrivateImage } from "@/components/PrivateImage";
 import { PhotoButton, PrivatePhotoViewer } from "@/components/PrivatePhotoViewer";
 import { pickProfileImage } from "@/lib/imagePicker";
 import { addPrivatePhoto, getAlbum, removePrivatePhoto, type PrivateAlbum } from "@/lib/privatePhotos";
@@ -71,7 +71,7 @@ export function PrivatePhotoAlbum() {
         {photos.map((photo, index) => (
           <Pressable key={photo.id} accessibilityRole="button" accessibilityLabel={`View private photo ${index + 1}`}
             onPress={() => setViewedId(photo.id)} style={styles.tile}>
-            <PrivateImage uri={photo.url} style={StyleSheet.absoluteFill} contentFit="cover" />
+            <BlurredPrivateImage size="tile" uri={photo.url} style={StyleSheet.absoluteFill} contentFit="cover" />
           </Pressable>
         ))}
         {album && photos.length < album.maximum && (
