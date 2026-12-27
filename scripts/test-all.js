@@ -5,6 +5,7 @@
 //   mobile unit tests             encryption, no device needed
 //   mobile type check             tsc --noEmit
 //   mobile lint                   zero warnings allowed
+//   admin dashboard build         types and bundle
 //   web export                    expo export --platform web (skip with --skip-export)
 //
 // Every step runs even if an earlier one fails; the summary at the end lists all results and
@@ -22,6 +23,7 @@ const steps = [
   ["mobile unit tests", ["--prefix", "mobile", "test"]],
   ["mobile type check", ["--prefix", "mobile", "run", "typecheck"]],
   ["mobile lint (0 warnings)", ["--prefix", "mobile", "run", "lint", "--", "--max-warnings", "0"]],
+  ["admin dashboard build", ["--prefix", "admin", "run", "build"]],
 ];
 if (!skipExport) steps.push(["web export", ["--prefix", "mobile", "run", "export:web"]]);
 

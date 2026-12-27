@@ -50,6 +50,14 @@ if (isProduction && requireEmailVerification && !mailConfigured) {
   errors.push("RESEND_API_KEY and MAIL_FROM are required when REQUIRE_EMAIL_VERIFICATION=true in production");
 }
 
+// The staff API (see admin/) exists only when both values are set.
+const adminOrigin = (env.ADMIN_ORIGIN || "").trim().replace(/\/$/, "");
+const adminTotpKey = env.ADMIN_TOTP_KEY || "";
+if (adminOrigin && !adminTotpKey) errors.push("ADMIN_TOTP_KEY is required when ADMIN_ORIGIN is set");
+if (adminTotpKey && !adminOrigin) errors.push("ADMIN_ORIGIN is required when ADMIN_TOTP_KEY is set");
+if (adminTotpKey && adminTotpKey.length < 32) errors.push("ADMIN_TOTP_KEY must be at least 32 characters");
+if (isProduction && adminOrigin && !adminOrigin.startsWith("https://")) errors.push("ADMIN_ORIGIN must start with https:// in production");
+
 const config = {
   isProduction,
   requireEmailVerification,
@@ -71,6 +79,7 @@ const config = {
   nativeSessionDays: parseInt(env.NATIVE_SESSION_DAYS, 10) || 30,
   socketTicketSeconds: 30,
   demoLoginEnabled: demoLogin.enabled,
+  admin: { enabled: !!(adminOrigin && adminTotpKey), origin: adminOrigin, totpKey: adminTotpKey },
   logLevel: env.LOG_LEVEL || "info",
 };
 

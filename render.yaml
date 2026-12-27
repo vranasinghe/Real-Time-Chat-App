@@ -39,5 +39,7 @@ projects:
               # Public demo sessions use fictional profiles isolated from real members.
               - key: DEMO_LOGIN_ENABLED
                 value: "true"
+              # Optional: the staff dashboard. Off until both ADMIN_ORIGIN (its Vercel URL) and ADMIN_TOTP_KEY
+              # (32+ random characters) are set in the dashboard. Keep a copy of the key: it is needed to add staff.
               # Optional: add RESEND_API_KEY and MAIL_FROM in the dashboard to enable email.
               # Without a provider, verification is optional and password reset is unavailable.

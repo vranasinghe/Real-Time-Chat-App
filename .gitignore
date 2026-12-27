@@ -3,6 +3,7 @@
 
 # Build output
 /dist/
+admin/dist/
 
 # Mobile specific ignores
 mobile/.expo/

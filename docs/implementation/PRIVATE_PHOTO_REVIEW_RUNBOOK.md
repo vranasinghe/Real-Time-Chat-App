@@ -2,6 +2,8 @@
 
 Members can report a private photo that a match shared with them. Reports are only stored: **nobody is notified**, so an authorized operator has to run these queries regularly. Look at a photo only to review a report about it.
 
+**Use the staff dashboard (`admin/`) to read and close reports.** It records who looked at what. The queries below are for hiding a photo, which the dashboard cannot do yet, and for when the dashboard is not available.
+
 ## Find open reports
 
 ```sql
@@ -29,7 +31,7 @@ This hides it from everyone, including its owner. While a report is open the byt
 UPDATE private_photos SET deleted_at = now() WHERE id = '<private_photo_id>' AND deleted_at IS NULL;
 ```
 
-To act on the account, use `backend/accountStatus.js`, which also ends its sessions. A suspended member's private photos stop opening at once.
+To act on the account, open the report in the dashboard; suspending or banning also ends its sessions. A suspended member's private photos stop opening at once.
 
 ## Close the report
 

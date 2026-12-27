@@ -154,7 +154,8 @@ test("registration is rate limited per network (the limit is configurable)", asy
 
 // ---- route policy inventory ----------------------------------------------------------------------
 
-const RANK = { public: 0, session: 1, adult: 2, eligible: 3 };
+// staff is a separate kind of session, not a higher rank of member: see admin/session.js
+const RANK = { public: 0, session: 1, adult: 2, eligible: 3, staff: 4, admin: 5 };
 function policyOf(handlers) {
   let best = "public";
   for (const h of handlers) if (h?.policy && RANK[h.policy] > RANK[best]) best = h.policy;
@@ -173,7 +174,7 @@ function collect(router, prefix, into) {
   }
 }
 
-test("every route declares its protection (public / session / adult / eligible): the inventory matches the expected table exactly", () => {
+test("every route declares its protection (public / session / adult / eligible / staff / admin): the inventory matches the expected table exactly", () => {
   const media = require("../media");
   const mounts = [
     ["/api/images", require("../images").router],
@@ -190,6 +191,7 @@ test("every route declares its protection (public / session / adult / eligible):
     ["/api/safety", require("../safetyRoutes").router],
     ["/api/stories", media.storiesRouter],
     ["/api/onboarding", require("../onboarding").router],
+    ["/api/admin", require("../admin/routes").router],
   ];
   const actual = {};
   for (const [prefix, router] of mounts) collect(router, prefix, actual);
@@ -253,6 +255,16 @@ test("every route declares its protection (public / session / adult / eligible):
     "GET /api/onboarding": "session",
     "PATCH /api/onboarding/:step": "session",
     "POST /api/onboarding/complete": "session",
+    "POST /api/admin/login": "public",
+    "POST /api/admin/logout": "staff",
+    "GET /api/admin/me": "staff",
+    "GET /api/admin/reports": "staff",
+    "GET /api/admin/reports/:id": "staff",
+    "GET /api/admin/reports/:id/photo": "staff",
+    "POST /api/admin/reports/:id/resolve": "staff",
+    "POST /api/admin/reports/:id/suspend": "staff",
+    "POST /api/admin/reports/:id/ban": "admin",
+    "POST /api/admin/reports/:id/reinstate": "admin",
   };
   assert.deepEqual(actual, expected, "a route was added, removed or re-classified: decide its protection and update this table");
 
@@ -269,6 +281,7 @@ test("every router mounted in index.js is in the inventory", () => {
     .map((m) => `${m[1]} ${m[2]}`)
     .sort();
   assert.deepEqual(mounted, [
+    "/api/admin admin.router",
     "/api/auth accountSecurity.router",
     "/api/auth auth.router",
     "/api/auth oauth.router",

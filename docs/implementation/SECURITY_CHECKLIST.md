@@ -89,7 +89,7 @@ Status key: ✅ enforced and tested · 🟡 partly / not tested end to end · �
 | Area | Open item | Task |
 |---|---|---|
 | Age assurance | A date of birth is self-declared; nothing checks it against identity. An adult-looking date is accepted | P1-12 doc, Phase 10 |
-| Safety | No blocking, reporting, unmatch, moderation, audit log; no admin tool calls `setAccountStatus` yet; suspended members have no appeal channel (they cannot sign in) | Phase 2 |
+| Safety | No blocking, reporting, unmatch, moderation, audit log; the staff dashboard suspends and bans (`backend/admin/accounts.js`), without a second code check; suspended members have no appeal channel (they cannot sign in) | Phase 2 |
 | Content | No content moderation of images (validation ≠ moderation); EXIF not stripped; profile images public by id; stories visible to all eligible members | Phase 7 |
 | Abuse | Rate limits are per IP only (plus per-IP registration, per-IP exchange) | P2-11 |
 | Privacy | No deletion, export, accurate final policy; policy text is **draft** and consent versions are the label `draft-1` | Phase 6 |

@@ -11,6 +11,8 @@ State after Phase 1 (2026-11-22). Every endpoint below exists in `backend/` and 
   - `session` a valid session of an **active** account (suspended / banned / deleted accounts get **401** with `account_suspended | account_banned | account_closed`; a revoked token gets `session_revoked`)
   - `adult` session + a valid date of birth that makes the member 18 or older
   - `eligible` everything above **plus** verified e-mail and a completed profile (all dating features). Failure: **403** `{ "code": "not_eligible", "reason": "<first reason>", "reasons": [...] }` with reasons from: `birthdate_required`, `invalid_birthdate`, `not_adult`, `email_unverified`, `profile_incomplete`, `account_closing`.
+  - `staff` a staff session (`/api/admin/*` only). Staff accounts are separate from members; no member session opens these routes
+  - `admin` a staff session whose role is `admin`; a moderator gets **403 `admin_only`**
 - Rate limits: 100 requests / 15 min on `/api/auth/*`, 300 / min on `/api/*`, failed logins 10 / 15 min per e-mail+IP, registration 20 / hour per IP (`REGISTER_RATE_LIMIT`), OAuth exchange 30 / 15 min. Exceeding any → `429 rate_limited`.
 - Dates of birth are `YYYY-MM-DD` strings (calendar days, no time zone). DATE columns are never returned as timestamps.
 
@@ -130,6 +132,25 @@ Required to complete: consent accepted, name, verified e-mail (when verification
 - Setting a member to `suspended | banned | deleted | pending_deletion` (`backend/accountStatus.js`) ends every session and **closes every live socket** of that member. `join_room` re-checks eligibility on every call.
 - Events (server → client): `new_message`, `messages_read`, `match_created`, `media_expired`, `stories_changed`, `status_change`, `private_photos_changed` (`{ match_id }` only: ask again), `encryption_key_changed` (`{ user_id }` only: ask again).
 
+## Staff (`/api/admin`)
+
+Used only by the dashboard in `admin/`. Every path answers **404** until `ADMIN_ORIGIN` and `ADMIN_TOTP_KEY` are set. The session is an `HttpOnly`, `SameSite=Strict` cookie that ends after 30 idle minutes or 8 hours. `POST` needs `X-Requested-With: dateza-admin` and an `Origin` equal to `ADMIN_ORIGIN`, otherwise **403 `csrf`**. Responses are never cached.
+
+| Method & path | Class | Notes |
+|---|---|---|
+| `POST /api/admin/login` `{ email, password, code }` | public | `{ staff: { email, role } }`. Any wrong value: the same **401 `invalid_credentials`**. A code works once. 10 failures / 15 min per e-mail and address, 50 tries / 15 min per address (`ADMIN_LOGIN_IP_LIMIT`) |
+| `GET /api/admin/me` | staff | `{ staff }` |
+| `POST /api/admin/logout` | staff | 204 |
+| `GET /api/admin/reports?status=open\|closed&limit&offset` | staff | `{ reports, total }`. Open: `underage` first, then oldest. Demo reports are left out. `limit` 1 to 100, default 50 |
+| `GET /api/admin/reports/:id` | staff | the report and its evidence. `message.text` is `null` for a sealed or photo message. Recorded as `report_viewed` |
+| `GET /api/admin/reports/:id/photo` | staff | the reported private photo. Recorded as `photo_viewed` |
+| `POST /api/admin/reports/:id/resolve` `{ outcome, note? }` | staff | `outcome` is `no_action` or `action_taken`. **409 `already_closed`** the second time. It does not change the member's account |
+| `POST /api/admin/reports/:id/suspend` `{ days, note }` | staff | suspends the reported member. `days` is `1`, `7`, `30` or `null` (until an admin lifts it). Only from `active` |
+| `POST /api/admin/reports/:id/ban` `{ note }` | admin | from `active` or `suspended` |
+| `POST /api/admin/reports/:id/reinstate` `{ note }` | admin | from `suspended` or `banned`; the member signs in again |
+
+The three account actions need a `note` (1 to 1,000 characters), work on open and closed reports, and leave the report as it is. A state that does not allow the action: **409 `status_conflict`**. The change and its audit row are saved together; the member's connections are closed after that. `GET /reports/:id` lists earlier actions on the member in `history`.
+
 ## Not available yet
 
-Blocking, reporting, unmatching, moderation/admin, notifications and push, account deletion and export, distance and location, discovery filters, typing indicators, voice and calls. See `IMPLEMENTATION_PLAN.md`.
+Appeals, notifications and push, account deletion and export, distance and location, discovery filters, typing indicators, voice and calls. See `IMPLEMENTATION_PLAN.md`.
