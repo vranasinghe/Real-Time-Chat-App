@@ -8,7 +8,10 @@ const eligibility = require("./eligibility");
 const { requireEligible } = eligibility;
 const { activeMatch, canConnect, findMatch, lockPair } = require("./memberSafety");
 const { visibleTo } = require("./demoAudience");
+const { ENCRYPTED_MEDIA } = require("./media");
 const { unmatch } = require("./safetyRoutes");
+const { publicKeysSql, refuseContent } = require("./encryptionKeys");
+const { maxEnvelopeLength } = require("./messageEnvelope");
 
 // Is this member a visible, eligible member right now? (Used for the OTHER side of a conversation.)
 async function isEligibleMember(userId, query = db.query) {
@@ -56,7 +59,8 @@ async function listConversations(req, res) {
                 'gender', p.gender,
                 'looking_for', p.looking_for,
                 'interests', p.interests,
-                'is_online', p.is_online
+                'is_online', p.is_online,
+                'public_keys', ${publicKeysSql("p.id")}
               ) AS other_user,
               lm.last_message,
               COALESCE(uc.unread, 0)::int AS unread_count,
@@ -102,7 +106,7 @@ async function quickMatch(req, res) {
     const result = await db.withTransaction(async q => {
       await lockPair(q, userId, target);
       const other = (await q(
-        `SELECT id, name, photos, birthdate, bio, gender, looking_for, interests, is_online
+        `SELECT id, name, photos, birthdate, bio, gender, looking_for, interests, is_online, ${publicKeysSql("p.id")} AS public_keys
          FROM profiles p WHERE id = $1 AND ${visibleTo("$2", "p")} AND ${canConnect("$2", "p.id")}`,
         [target, userId]
       )).rows[0];
@@ -176,16 +180,19 @@ router.get("/:matchId/messages", authenticateToken, requireEligible, async (req,
 // `client_id` (a UUID generated on the device) makes the call idempotent: retrying
 // a send that already reached the server returns the stored message instead of
 // creating a duplicate.
+// `encrypted: true` means `body` is an envelope this server cannot open (see messageEnvelope.js). An encrypted
+// photo message names its upload in `media_id`, because the server cannot read it from the body.
 router.post("/:matchId/messages", authenticateToken, requireEligible, async (req, res) => {
   const { matchId } = req.params;
-  const { kind, client_id } = req.body;
+  const { kind, client_id, media_id } = req.body;
+  const encrypted = req.body.encrypted === true;
   const userId = req.user.id;
   const body = typeof req.body.body === "string" ? req.body.body.trim() : "";
 
   if (!body) {
     return res.status(400).json({ error: "Message body is required" });
   }
-  if (body.length > MAX_MESSAGE_LENGTH) {
+  if (body.length > (encrypted ? maxEnvelopeLength(MAX_MESSAGE_LENGTH) : MAX_MESSAGE_LENGTH)) {
     return res.status(400).json({ error: `Message must be ${MAX_MESSAGE_LENGTH} characters or fewer` });
   }
   const messageKind = kind || "text";
@@ -194,6 +201,9 @@ router.post("/:matchId/messages", authenticateToken, requireEligible, async (req
   }
   if (client_id !== undefined && client_id !== null && !(typeof client_id === "string" && UUID_RE.test(client_id))) {
     return res.status(400).json({ error: "client_id must be a UUID" });
+  }
+  if (encrypted && !client_id) {
+    return res.status(400).json({ error: "An encrypted message needs a client_id" });
   }
 
   try {
@@ -208,22 +218,25 @@ router.post("/:matchId/messages", authenticateToken, requireEligible, async (req
         return { status: 403, data: { error: "This conversation is not available.", code: "unavailable" } };
       }
 
+      const refused = await refuseContent(q, { text: body, encrypted, senderId: userId, recipientId: otherId });
+      if (refused) return refused;
+
       let mediaId = null;
       let expiresAt = null;
       if (messageKind === "image") {
-        const photoId = body.startsWith("/api/media/") ? body.slice(11) : null;
-        if (!photoId || !UUID_RE.test(photoId)) return { status: 400, data: { error: "Upload your chat photo first." } };
-        const photo = await q("SELECT id, expires_at FROM ephemeral_media WHERE id = $1 AND owner_id = $2 AND match_id = $3 AND purpose = 'chat' AND media_type = 'image' AND expires_at > NOW()", [photoId, userId, matchId]);
+        const photoId = encrypted ? media_id : body.startsWith("/api/media/") ? body.slice(11) : null;
+        if (typeof photoId !== "string" || !UUID_RE.test(photoId)) return { status: 400, data: { error: "Upload your chat photo first." } };
+        const photo = await q("SELECT id, expires_at FROM ephemeral_media WHERE id = $1 AND owner_id = $2 AND match_id = $3 AND purpose = 'chat' AND media_type = 'image' AND (content_type = $4) = $5 AND expires_at > NOW()", [photoId, userId, matchId, ENCRYPTED_MEDIA, encrypted]);
         if (!photo.rows.length) return { status: 400, data: { error: "Photo is unavailable or expired. Upload it again." } };
         mediaId = photo.rows[0].id;
         expiresAt = photo.rows[0].expires_at;
       }
       const result = await q(
-        `INSERT INTO messages (match_id, sender_id, body, kind, client_id, media_id, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+        `INSERT INTO messages (match_id, sender_id, body, kind, client_id, media_id, expires_at, encrypted)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT (client_id) DO NOTHING
          RETURNING *`,
-        [matchId, userId, body, messageKind, client_id || null, mediaId, expiresAt]
+        [matchId, userId, body, messageKind, client_id || null, mediaId, expiresAt, encrypted]
       );
 
       if (result.rows.length === 0) {

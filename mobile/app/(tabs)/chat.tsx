@@ -3,6 +3,8 @@ import { View, Text, Pressable, ScrollView, Image, StyleSheet, Platform } from "
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router, useFocusEffect } from "expo-router";
 import { useAppStore, Match, Message } from "@/lib/store";
+import { useReadMessage } from "@/lib/e2ee/hooks";
+import { EncryptionReminder } from "@/components/EncryptionNotice";
 import Animated, { FadeInDown, FadeInRight, LinearTransition } from "react-native-reanimated";
 
 
@@ -10,6 +12,7 @@ type FilterTab = "All" | "Unread" | "Groups";
 
 export default function ConversationsScreen() {
   const { matches, messages, user, fetchMatches } = useAppStore();
+  const readMessage = useReadMessage();
   const [activeTab, setActiveTab] = useState<FilterTab>("All");
 
   // Live updates arrive over the socket; refreshing on focus also covers missed events
@@ -60,7 +63,7 @@ export default function ConversationsScreen() {
       id: item.match.id,
       name: item.match.other_user?.name ?? "Match",
       image: item.match.other_user?.photos[0] ?? "",
-      lastMsg: (isOutgoing ? "You: " : "") + (item.last.kind === "image" ? "Photo" : item.last.body),
+      lastMsg: (isOutgoing ? "You: " : "") + (item.last.kind === "image" ? "Photo" : readMessage(item.last, item.match.other_user) ?? "Locked message"),
       isOnline: item.match.other_user?.is_online ?? false,
       isOutgoing,
       unread: item.match.unread_count ?? 0,
@@ -96,6 +99,7 @@ export default function ConversationsScreen() {
 
         {/* ── Header ── */}
         <Text style={styles.header}>Chats</Text>
+        <EncryptionReminder />
 
         {/* ── Horizontal active-user story bubbles ── */}
         <ScrollView

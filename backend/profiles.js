@@ -7,6 +7,7 @@ const { parseFilters } = require("./discoveryFields");
 
 const { visibleTo } = require("./demoAudience");
 const { canConnect } = require("./memberSafety");
+const { publicKeysSql } = require("./encryptionKeys");
 
 const router = express.Router();
 
@@ -20,6 +21,7 @@ const PUBLIC_PROFILE_FIELDS = [
   "id", "name", "birthdate", "gender", "looking_for", "bio", "height_cm",
   "interests", "photos", "is_online", "match_percent", "swipe_message",
   "age", "city", "languages", "relationship_intention",
+  "public_keys", "swipe_message_encrypted",
 ];
 
 function toPublicProfile(row) {
@@ -32,7 +34,7 @@ function toPublicProfile(row) {
 
 const VISIBLE_TO_VIEWER = visibleTo("$1", "p");
 const PROFILE_FIELDS = `p.id, p.name, p.birthdate, p.gender, p.looking_for, p.bio, p.height_cm,
-  p.interests, p.photos, p.is_online, p.city, p.languages, p.relationship_intention`;
+  p.interests, p.photos, p.is_online, p.city, p.languages, p.relationship_intention, ${publicKeysSql("p.id")} AS public_keys`;
 const AGE_YEARS = `EXTRACT(YEAR FROM age((now() AT TIME ZONE 'UTC')::date, p.birthdate))::int`;
 
 // Fetch discovery profiles for swipe feed
@@ -62,6 +64,7 @@ router.get("/discovery", authenticateToken, eligibility.requireEligible, async (
       SELECT 
         ${PROFILE_FIELDS}, ${AGE_YEARS} AS age,
         (SELECT message FROM swipes WHERE swiper_id = p.id AND swipee_id = $1) as swipe_message,
+        (SELECT encrypted FROM swipes WHERE swiper_id = p.id AND swipee_id = $1) as swipe_message_encrypted,
         COALESCE(
           (
             SELECT LEAST(count(*)::integer * 20, 100)

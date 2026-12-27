@@ -7,6 +7,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import * as SplashScreen from "expo-splash-screen";
 import { useAppStore } from "@/lib/store";
+import { useEncryptionSetup } from "@/lib/e2ee/hooks";
 import { MEDIA_LIFETIME_MS } from "@/lib/media";
 import { ResponsiveFrame } from "@/components/common/ResponsiveFrame";
 import { DarkTheme, ThemeProvider } from "@react-navigation/native";
@@ -49,6 +50,7 @@ export default function RootLayout() {
   const segments = useSegments();
   const navState = useRootNavigationState();
   const router = useRouter();
+  useEncryptionSetup();
   useEffect(() => {
     if (!demoExpiry) return;
     const delay = Math.max(0, Date.parse(demoExpiry) - Date.now());

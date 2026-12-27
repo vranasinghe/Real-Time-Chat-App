@@ -14,7 +14,7 @@ const { normalizePhotoList } = require("../photoUtils");
 
 test("validateSwipe accepts a normal like and trims the note", () => {
   const r = swipes.validateSwipe({ swipee_id: " usr_b ", direction: "like", message: "  hi  " }, "usr_a");
-  assert.deepEqual(r, { swipeeId: "usr_b", direction: "like", message: "hi" });
+  assert.deepEqual(r, { swipeeId: "usr_b", direction: "like", message: "hi", encrypted: false });
 });
 
 test("validateSwipe rejects bad direction, self swipes, missing ids and long or non-text notes", () => {
@@ -100,7 +100,7 @@ test("toPublicProfile keeps only the public fields: coordinates and account inte
   const profilesRouter = require("../profiles");
   const row = {
     id: "usr_1", name: "A", birthdate: "1990-01-01", gender: "female", looking_for: "male", bio: "b", height_cm: 170,
-    interests: ["x"], photos: ["/api/images/1"], is_online: false, match_percent: 40, swipe_message: null,
+    interests: ["x"], photos: ["/api/images/1"], is_online: false, match_percent: 40, swipe_message: null, public_keys: [], swipe_message_encrypted: null,
     age: 36, city: "Colombo", languages: ["si"], relationship_intention: "figuring_out",
     lat: 6.9271, lng: 79.8612, latitude: 1, longitude: 2, email: "a@example.com", password: "hash", token_version: 3, is_demo: false, email_verified_at: "x",
   };

@@ -16,6 +16,9 @@ const router = express.Router();
 const storiesRouter = express.Router();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
+// A chat photo locked on the sender's device. The server cannot look inside, so it cannot check the image type.
+const ENCRYPTED_MEDIA = "application/octet-stream";
+const ENCRYPTION_BYTES = 48; // what locking adds to a photo
 
 function detectMediaType(bytes) {
   const image = detectImageType(bytes);
@@ -36,9 +39,10 @@ router.post("/", uploadLimiter, authenticateToken, requireEligible, express.raw(
   const matchId = typeof req.query.matchId === "string" ? req.query.matchId : null;
   if (!["chat", "story"].includes(purpose)) return res.status(400).json({ error: "Choose chat or story media." });
   if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: "Choose a photo or video to upload." });
-  const format = detectMediaType(req.body);
+  const encrypted = purpose === "chat" && req.query.encrypted === "1";
+  const format = encrypted ? { type: "image", contentType: ENCRYPTED_MEDIA } : detectMediaType(req.body);
   if (!format) return res.status(400).json({ error: "Use JPEG, PNG, WebP, GIF, MP4, MOV or WebM media." });
-  if (format.type === "image" && req.body.length > MAX_IMAGE_BYTES) return res.status(413).json({ error: "Photos must be 5 MB or smaller." });
+  if (format.type === "image" && req.body.length > MAX_IMAGE_BYTES + (encrypted ? ENCRYPTION_BYTES : 0)) return res.status(413).json({ error: "Photos must be 5 MB or smaller." });
   if (purpose === "chat" && format.type !== "image") return res.status(400).json({ error: "Chat attachments support photos." });
   try {
     const saved = await db.withTransaction(async query => {
@@ -156,4 +160,4 @@ async function cleanupExpiredMedia(io) {
   return { messages: expired.rowCount, media: media.rowCount };
 }
 
-module.exports = { router, storiesRouter, cleanupExpiredMedia, detectMediaType, MAX_VIDEO_BYTES };
+module.exports = { router, storiesRouter, cleanupExpiredMedia, detectMediaType, ENCRYPTED_MEDIA, MAX_VIDEO_BYTES };

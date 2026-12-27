@@ -22,7 +22,11 @@ export interface Profile {
   demo_persona?: "alex" | "elena" | null;
   demo_expires_at?: string;
   match_percent?: number;
+  /** Read it with readNote (lib/e2ee): it is locked when swipe_message_encrypted is true. */
   swipe_message?: string;
+  swipe_message_encrypted?: boolean | null;
+  /** For encrypted messages, oldest first; the last one is current. */
+  public_keys?: string[];
   // Account state, as computed by the server for the signed-in member (never trust the client's own idea of it)
   status?: string;
   email_verified?: boolean;
@@ -64,7 +68,11 @@ export interface Message {
   client_id?: string | null;
   match_id: string;
   sender_id: string;
+  /** Read it with readMessage (lib/e2ee): it is locked when `encrypted` is true. */
   body: string;
+  encrypted?: boolean;
+  /** The upload behind a photo message */
+  media_id?: string | null;
   kind: "text" | "image" | "location";
   created_at: string;
   status?: MessageStatus; // Only set on the sender's device

@@ -1,4 +1,5 @@
 import React from "react";
+import { useReadNote } from "@/lib/e2ee/hooks";
 import {
   View,
   Text,
@@ -32,6 +33,7 @@ interface SwipeDeckProps {
 
 export function SwipeDeck({ profiles, onSwipe, onMessagePress, onViewProfile, onReset, onFilters }: SwipeDeckProps) {
   const window = useWindowDimensions();
+  const readNote = useReadNote();
   const SW = Math.min(window.width, MAX_APP_WIDTH);
   const CARD_W = SW - 32;
   const CARD_H = Math.max(180, Math.min(CARD_W * 1.28, window.height - 438));
@@ -140,6 +142,7 @@ export function SwipeDeck({ profiles, onSwipe, onMessagePress, onViewProfile, on
       {/* Card stack */}
       <View style={styles.deckArea}>
         {activeProfiles.map((profile, index) => {
+          const note = readNote(profile);
           const isTop = index === 0;
           const age = profile.age ?? profileAge(profile.birthdate);
 
@@ -229,11 +232,11 @@ export function SwipeDeck({ profiles, onSwipe, onMessagePress, onViewProfile, on
 
                 {/* Bottom info overlay */}
                 <View style={styles.infoOverlay}>
-                  {profile.swipe_message && (
+                  {profile.swipe_message && (note || profile.swipe_message_encrypted) && (
                     <View style={styles.swipeNoteBubble}>
                       <Text style={styles.swipeNoteLabel}>Intro Note 💌</Text>
                       <Text style={styles.swipeNoteText} numberOfLines={2}>
-                        &quot;{profile.swipe_message}&quot;
+                        {note ? `"${note}"` : "This note can’t be opened on this device."}
                       </Text>
                     </View>
                   )}

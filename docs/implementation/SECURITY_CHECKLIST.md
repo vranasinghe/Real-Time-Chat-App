@@ -71,6 +71,19 @@ Status key: ✅ enforced and tested · 🟡 partly / not tested end to end · �
 | O6 | Native Google flow on a device / with real Google credentials | 🟡 not run | code type-checks; never executed against real Google or on Android/iOS |
 | R1 | Route inventory: a new route cannot be added without declaring `public / session / adult / eligible` | ✅ | `eligibility.test.js` table must match exactly |
 
+## 5c. End-to-end encrypted messages
+
+| # | Control | Status | Evidence |
+|---|---|---|---|
+| X1 | Messages, chat photos and like notes are locked on the device; the server stores only envelopes | ✅ | `mobile/lib/e2ee/`; `mobile/test/`; `integration.test.js` |
+| X2 | Plain text is refused once either person has a key, so encryption cannot be switched off quietly | ✅ | `refuseContent` in `encryptionKeys.js`; integration tests |
+| X3 | A message that is changed, or moved to another chat or sender, does not open | ✅ | `mobile/test/e2ee.test.mjs`. The order and time of messages are **not** protected |
+| X4 | A changed key stops the chat until the member accepts it; safety numbers can be compared | 🟡 checked by hand on the web; the safety number itself is tested | `mobile/test/e2ee.test.mjs` |
+| X5 | A reporter opens one message only and cannot invent its text | ✅ | `messageEnvelope.test.js`; integration tests |
+| X6 | Private keys are in secure storage on phones | 🟡 not run on a device | `mobile/lib/e2ee/vault.ts` |
+| X7 | Independent security review | ⛔ open 👤 | needed before advertising the feature |
+| X8 | App store encryption declaration (`ITSAppUsesNonExemptEncryption` in `mobile/app.json`) rechecked | ⛔ open 👤 | currently `false`, set before this feature |
+
 ## 6. Still open (tracked in `IMPLEMENTATION_TRACKER.md`)
 
 | Area | Open item | Task |

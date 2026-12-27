@@ -19,7 +19,11 @@ Fixed in Phase 1 and no longer limitations: age/eligibility gating (REST and soc
 - Uploaded images are not re-encoded (EXIF/GPS survives) and there is **no content moderation of any kind**; profile images are public by id; stories are visible to every eligible member. Planned: Phase 7.
 - Matches carry an `expires_at` that nothing enforces (effectively permanent, matching decision Q1). Planned: Phase 2/4.
 - Notifications are built on the client from stored data; no push, no persistence. Planned: Phase 5.
-- Chat messages are cached in plaintext AsyncStorage (Phase 4). The edit-profile screen still pre-selects "male/female" when a value is empty (Phase 3).
+- **End-to-end encryption covers new chat messages, chat photos and like notes only.** Older messages, private albums, statuses and profiles are not covered. The server still sees who writes to whom, when, and how large a message is.
+- **Encryption has not been reviewed by a security specialist or run on a real phone.** There is no forward secrecy: a stolen private key opens that member's past and future messages. The web app is weaker than the phone app, because its code comes from the server and its keys sit in browser storage.
+- **A member who loses both the device and the recovery code loses their encrypted messages.** Nobody can restore them.
+- **Both people need the app version with encryption.** Once one has it, the other must update before they can write to each other.
+- Encrypted messages are cached locked; older plain messages are still cached as plain text. The edit-profile screen still pre-selects "male/female" when a value is empty (Phase 3).
 - Manual e2e scripts `backend/test/chat.e2e.js` / `images.e2e.js` now use the real sign-up + onboarding API. They need a server with `REQUIRE_EMAIL_VERIFICATION=false` (development only); `npm run test:e2e` starts one on a throwaway database. They are not part of CI.
 
 ## B. UI that Phase 0 disabled or removed (not "broken": deliberately unavailable)
@@ -65,7 +69,7 @@ Retired: archived to `backend/ops/local-dev-cleanup/` (content unchanged), never
 - No Chrome/Firefox/Safari matrix, no responsive audit, no screen-reader pass.
 - Email delivery (Resend) and real Google OAuth are untested.
 - The chat attachment sheet, `chat-thread.tsx` changes and the story timer change were checked by type-check and lint only; they were not exercised interactively (the offline demo has no conversations to open).
-- There are no mobile unit tests and no end-to-end tests. Planned: see the test strategy in `IMPLEMENTATION_PLAN.md` §5.
+- Mobile unit tests cover encryption only. Planned: see the test strategy in `IMPLEMENTATION_PLAN.md` §5.
 - Phase 0 and Release Gate A ran on Node v24.16.0. **In Phase 1 the backend unit and integration suites, `tsc`, lint and the web export were also run under Node 22.23.5** (obtained through npm) and passed; the GitHub workflow itself has still not run.
 
 ## G. Dependency vulnerabilities

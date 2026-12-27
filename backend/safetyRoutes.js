@@ -7,6 +7,7 @@ const logger = require("./logger");
 const { visibleTo } = require("./demoAudience");
 const { lockSharedPhoto } = require("./privatePhotos");
 const { findMatch, lockPair, notifyRemoval, pairMatches } = require("./memberSafety");
+const { messageContext, noteContext, openWithMessageKey } = require("./messageEnvelope");
 
 const router = express.Router();
 const reasons = new Set(["harassment", "scam", "impersonation", "inappropriate", "underage", "other"]);
@@ -41,6 +42,19 @@ router.post("/blocks", authenticateToken, eligibility.requireEligible, async (re
   }
 });
 
+// What is stored about a reported message. The server cannot read an encrypted one, so the reporter's app sends the key
+// of that single message. The key is checked against what the sender actually sent, so the text cannot be made up.
+// A report without a working key is still accepted: opened is false and the body stays locked.
+function messageEvidence(message, messageKey, reporterId) {
+  const { encrypted, ...evidence } = message;
+  if (!encrypted) return evidence;
+  // Only the note sent with a like has no client id.
+  const context = message.client_id ? messageContext(message) : noteContext(message.sender_id, reporterId);
+  const text = openWithMessageKey(message.body, messageKey, context);
+  if (text === null) logger.warn("reported message could not be opened", { message: message.id });
+  return { ...evidence, body: text ?? message.body, encrypted, opened: text !== null };
+}
+
 async function unmatch(req, res) {
   if (req.account.is_demo) return readOnlyDemo(res);
   const actor = req.user.id;
@@ -64,7 +78,7 @@ async function unmatch(req, res) {
 
 router.post("/reports", authenticateToken, eligibility.requireEligible, async (req, res) => {
   const actor = req.user.id;
-  const { userId, matchId, messageId, privatePhotoId, reason, details = "" } = req.body ?? {};
+  const { userId, matchId, messageId, privatePhotoId, messageKey, reason, details = "" } = req.body ?? {};
   if (!reasons.has(reason) || typeof details !== "string" || details.trim().length > 1000 ||
       (matchId != null ? !validId(matchId) : !validId(userId)) || userId === actor ||
       (messageId != null && (!matchId || !Number.isInteger(messageId) || messageId < 1 || messageId > 2147483647)) ||
@@ -83,7 +97,7 @@ router.post("/reports", authenticateToken, eligibility.requireEligible, async (r
       const profile = (await q(`SELECT name, bio FROM profiles p WHERE id = $1 AND ${visibleTo("$2", "p")}
         AND ($3::boolean OR ${eligibility.candidateSql("p")})`, [target, actor, !!match])).rows[0];
       if (!profile) return null;
-      const message = messageId == null ? null : (await q(`SELECT id, body, kind, created_at FROM messages
+      const message = messageId == null ? null : (await q(`SELECT id, match_id, sender_id, client_id, body, kind, encrypted, created_at FROM messages
         WHERE id = $1 AND match_id = $2 AND sender_id = $3`, [messageId, match.id, target])).rows[0];
       if (messageId != null && !message) return null;
       // Locks the photo, so its owner cannot delete the evidence while the report is being saved.
@@ -99,7 +113,7 @@ router.post("/reports", authenticateToken, eligibility.requireEligible, async (r
 
       const id = randomUUID();
       await q(`INSERT INTO user_reports (reporter_id, reported_id, match_id, message_id, reason, details, private_photo_id, id, evidence, is_demo, demo_room_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [...params, id, { profile, message }, !!req.account.is_demo, req.account.demo_room_id ?? null]);
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [...params, id, { profile, message: message && messageEvidence(message, messageKey, actor) }, !!req.account.is_demo, req.account.demo_room_id ?? null]);
       return { id };
     });
     if (!result) return unavailable(res);

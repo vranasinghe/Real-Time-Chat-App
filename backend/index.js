@@ -22,6 +22,7 @@ const demo = require("./demo");
 const images = require("./images");
 const media = require("./media");
 const privatePhotos = require("./privatePhotos");
+const encryptionKeys = require("./encryptionKeys");
 const onboarding = require("./onboarding");
 const oauth = require("./oauth");
 const eligibility = require("./eligibility");
@@ -143,6 +144,7 @@ app.use("/api/matches", matches);
 app.use("/api/safety", safety.router);
 app.use("/api/stories", media.storiesRouter);
 app.use("/api/private-photos", privatePhotos.router);
+app.use("/api/keys", encryptionKeys.router); // Public keys for end-to-end encrypted messages
 
 // Root test endpoint
 app.get("/", (req, res) => {

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { apiJson } from "@/lib/api";
 import { useAppStore } from "@/lib/store";
+import { keyForReport } from "@/lib/e2ee";
 
 const reasons = [
   ["harassment", "Harassment or threats"],
@@ -21,12 +22,14 @@ type Props = {
   privatePhotoId?: string;
   name?: string;
   closed?: boolean;
+  onSafetyNumber?: () => void;
   onClose: () => void;
   onConnectionEnded: () => void;
 };
 
-export function SafetyActions({ userId, matchId, messageId, privatePhotoId, name, closed, onClose, onConnectionEnded }: Props) {
+export function SafetyActions({ userId, matchId, messageId, privatePhotoId, name, closed, onSafetyNumber, onClose, onConnectionEnded }: Props) {
   const liveDemo = useAppStore(s => !!s.user?.is_demo);
+  const message = useAppStore(s => messageId ? s.messages.find(m => m.id === messageId) : undefined);
   const [action, setAction] = useState<Action | null>(messageId || privatePhotoId ? "report" : null);
   const [reason, setReason] = useState<string>();
   const [details, setDetails] = useState("");
@@ -42,8 +45,12 @@ export function SafetyActions({ userId, matchId, messageId, privatePhotoId, name
     try {
       let removedMatch = matchId;
       if (action === "report") {
+        const { user, matches } = useAppStore.getState();
+        const partner = matches.find(m => m.id === matchId)?.other_user;
+        // Opens this one message for the reviewer, and nothing else in the chat.
+        const messageKey = message && user && partner ? keyForReport(message, user.id, partner) : undefined;
         await apiJson("/api/safety/reports", {
-          method: "POST", body: JSON.stringify({ userId, matchId, messageId, privatePhotoId, reason, details }), retry: true,
+          method: "POST", body: JSON.stringify({ userId, matchId, messageId, messageKey, privatePhotoId, reason, details }), retry: true,
         });
         setSent(true);
         return;
@@ -84,6 +91,7 @@ export function SafetyActions({ userId, matchId, messageId, privatePhotoId, name
       ) : action === "report" ? (
         <>
           {liveDemo && <Text style={styles.text}>This report is marked as demo activity. Use sample details only.</Text>}
+          {message?.encrypted && <Text style={styles.text}>This message is end-to-end encrypted. Your report lets Dateza read this one message. The rest of the chat stays private.</Text>}
           {reasons.map(([value, label]) => (
             <Pressable key={value} accessibilityRole="radio" accessibilityState={{ checked: reason === value, disabled: busy }}
               disabled={busy} onPress={() => setReason(value)} style={[styles.button, value === reason && styles.selected]}>
@@ -102,6 +110,7 @@ export function SafetyActions({ userId, matchId, messageId, privatePhotoId, name
         </Text>
       ) : (
         <>
+          {!closed && onSafetyNumber && button("Compare safety number", onSafetyNumber)}
           {button("Report member", () => setAction("report"))}
           {!liveDemo && !closed && userId && button("Block member", () => setAction("block"))}
           {!liveDemo && !closed && matchId && button("Unmatch", () => setAction("unmatch"))}

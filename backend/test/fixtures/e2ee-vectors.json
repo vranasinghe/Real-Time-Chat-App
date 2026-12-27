@@ -1,0 +1,32 @@
+{
+  "note": "Invented test keys. Written once by mobile/lib/e2ee/core.ts; do not regenerate unless the format version changes.",
+  "recipientPrivateKey": "uiGNJ0lRdlx1Yj10Ecs4Usa4EPXseq1xG6E-VTYTdW4",
+  "messages": [
+    {
+      "text": "Hello from the test vectors",
+      "context": "[\"dateza-message\",\"match_vector\",\"usr_a\",\"text\",\"5f1d7c52-3b0a-4e0e-9c5e-6f2f0b8f3a11\"]",
+      "envelope": "ARbqW66TM6PqlydX3rfZ-6wWilc2wMPPidxgxq-cS4EzsgPW8VYXVswGIBPvkf4XapnjDkEL2inQkLx0CmkvyEb68actyiIeCbNxcP5Ku6MZ5LETYh5kDvB-OWs8qJmlbjVwkuerNybq8Zewtv5yselJcnYrssfh1qs9R8AmtEoIAgzMfRsQqnWr4F9BbsR09WgvN9zpnmiLIkMY1tKuku9J-ZZdwqCcC-bgAw",
+      "messageKey": "XNW-oeOk6m2nmRx2RSyWpcoQ0FCQJzkL8y_axstQp0o"
+    },
+    {
+      "text": "සිංහල පණිවිඩයක් 💜",
+      "context": "[\"dateza-message\",\"match_vector\",\"usr_a\",\"text\",\"5f1d7c52-3b0a-4e0e-9c5e-6f2f0b8f3a11\"]",
+      "envelope": "ARbqW66TM6PqlydX3rfZ-6wWilc2wMPPidxgxq-cS4EzsgPW8VYXVswGIBPvkf4XapnjDkEL2inQkLx0CmkvyEYUWbhqE_NRL0nthri0b_N9vddQhDUhTh4Q7umrvaJBjhiKfRwkFFMvlFRF4787d5soXgCFick4CczUBDVojyKX29I8Oc_jYWXOjYeHbLdtwq6q0chnTXHiXjtng-3I46QB7C7cv8Q5wTZsUXqMdgLiISnw8-cVpWV2UvxqENYhvw",
+      "messageKey": "HTUTqk08cPINRszaRhJ62EcmaW_UqNP0aeiNX7jqFqo"
+    },
+    {
+      "text": "I like your photos",
+      "context": "[\"dateza-note\",\"usr_a\",\"usr_b\"]",
+      "envelope": "ARbqW66TM6PqlydX3rfZ-6wWilc2wMPPidxgxq-cS4EzsgPW8VYXVswGIBPvkf4XapnjDkEL2inQkLx0CmkvyEa-fdx-9FEZYyqOF59Hmd_bjSKjQKbxx-HuS5MgvHNVJ4WzAM9JywYyKPD6nGYaAVeBX2t5x_0UnRCB8iENhMkgNOxVeyZKpP2njJehiwTgtYpzZm8xnZon2ucllP4oOJIjtA",
+      "messageKey": "bHZa0BjnRFkBy7u8nXac9gtQgVCPjmEt5RyRs0V6r1Q"
+    }
+  ],
+  "backup": {
+    "userId": "usr_b",
+    "code": "TXBM-XM63-HXWQ-N1JJ-SZJN-1HCH",
+    "privateKeys": [
+      "uiGNJ0lRdlx1Yj10Ecs4Usa4EPXseq1xG6E-VTYTdW4"
+    ],
+    "sealed": "AfPZ7ySKf3UllPZs0iH0El2cOL0VgHh0FvycKdY52OdpwtVSDXQu3uBqhyIt6dYoOQWY6bv-PKzn-cWTTW70fqU1zVOu7u59sabQBVHltxZxcW438Dbje2W0FgHrCMl2qfDfsBwUx3IdALVLvyVTsjkH46Fp_NNnTgFBhO1BbQ0"
+  }
+}
