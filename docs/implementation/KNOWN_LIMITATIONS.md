@@ -7,7 +7,7 @@ Status after Phase 0 (2026-11-22). Each item is something verified in the reposi
 Fixed in Phase 1 and no longer limitations: age/eligibility gating (REST and sockets), invented onboarding data, unenforced e-mail verification, Google sign-in token in the URL, the placeholder policy's fictional date.
 
 - **Member safety actions are available** from profile details and chat. Block is mutual in discovery, likes, status and chat access. Unmatch closes the conversation for both participants and prevents a later rematch. An unblock screen and a rematch flow are pending.
-- **Reports are stored for review.** Authorized database operators can find pending member reports in `user_reports` using `is_demo = false AND reviewed_at IS NULL`. A moderator dashboard, report disposition workflow, evidence retention job and appeal channel are pending. Evidence captures profile text and the selected message record. Expiring attachment bytes follow the existing media lifecycle.
+- **Reports are stored for review.** Staff read and close them in the dashboard (`admin/`), and suspend, ban or reinstate the reported member there. A suspended member is not told why or until when. There is no second code check before a ban. A member search, an audit log screen, an evidence retention job and an appeal channel are pending. Staff cannot change their own password; disable the account and create another. Evidence captures profile text and the selected message record. For an encrypted message, `evidence.message.opened` says whether the reporter's app supplied a valid key; only then is the text readable, and for a photo it holds the photo id and key. Expiring attachment bytes follow the existing media lifecycle.
 - **Age is self-declared.** A minor can type an adult date. Layers that reduce this are in `SECURITY_CHECKLIST.md` §7; identity/age verification is Phase 10.
 - **Sockets stay open** if a member's eligibility is lost by a direct database edit (only `setAccountStatus` closes them). Planned: Phase 2.
 - **Apple Sign In is missing** (BLOCKED, needs an Apple developer account). It is required on iOS if Google sign-in is offered. The Facebook/Apple placeholder buttons were removed.
@@ -15,11 +15,15 @@ Fixed in Phase 1 and no longer limitations: age/eligibility gating (REST and soc
 - **Real e-mail delivery (Resend) is untested.** Production now refuses to start without `RESEND_API_KEY` and `MAIL_FROM` — the next production deploy needs them.
 - **Policy texts are drafts** (version label `draft-1`, no effective date) and need legal review; no re-acceptance flow, no deletion, no data export. Planned: Phase 6.
 - Discovery supports age range, city, spoken language and relationship intention. City is an optional self-declared label and matches case-insensitively. Spelling variants are not resolved. Distance and GPS search are pending. Stored legacy coordinates are not exposed.
-- **Private photo reports need a person to review them.** Nobody is notified; see `PRIVATE_PHOTO_REVIEW_RUNBOOK.md`. Screenshots cannot be prevented, and albums are stored in PostgreSQL (up to 30 MB per member).
+- **Private photo reports need a person to review them.** Nobody is notified, so staff have to open the dashboard regularly; see `PRIVATE_PHOTO_REVIEW_RUNBOOK.md`. Screenshots cannot be prevented, and albums are stored in PostgreSQL (up to 30 MB per member).
 - Uploaded images are not re-encoded (EXIF/GPS survives) and there is **no content moderation of any kind**; profile images are public by id; stories are visible to every eligible member. Planned: Phase 7.
 - Matches carry an `expires_at` that nothing enforces (effectively permanent, matching decision Q1). Planned: Phase 2/4.
 - Notifications are built on the client from stored data; no push, no persistence. Planned: Phase 5.
-- Chat messages are cached in plaintext AsyncStorage (Phase 4). The edit-profile screen still pre-selects "male/female" when a value is empty (Phase 3).
+- **End-to-end encryption covers new chat messages, chat photos and like notes only.** Older messages, private albums, statuses and profiles are not covered. The server still sees who writes to whom, when, and how large a message is.
+- **Encryption has not been reviewed by a security specialist or run on a real phone.** There is no forward secrecy: a stolen private key opens that member's past and future messages. The web app is weaker than the phone app, because its code comes from the server and its keys sit in browser storage.
+- **A member who loses both the device and the recovery code loses their encrypted messages.** Nobody can restore them.
+- **Both people need the app version with encryption.** Once one has it, the other must update before they can write to each other.
+- Encrypted messages are cached locked; older plain messages are still cached as plain text. The edit-profile screen still pre-selects "male/female" when a value is empty (Phase 3).
 - Manual e2e scripts `backend/test/chat.e2e.js` / `images.e2e.js` now use the real sign-up + onboarding API. They need a server with `REQUIRE_EMAIL_VERIFICATION=false` (development only); `npm run test:e2e` starts one on a throwaway database. They are not part of CI.
 
 ## B. UI that Phase 0 disabled or removed (not "broken": deliberately unavailable)
@@ -65,7 +69,7 @@ Retired: archived to `backend/ops/local-dev-cleanup/` (content unchanged), never
 - No Chrome/Firefox/Safari matrix, no responsive audit, no screen-reader pass.
 - Email delivery (Resend) and real Google OAuth are untested.
 - The chat attachment sheet, `chat-thread.tsx` changes and the story timer change were checked by type-check and lint only; they were not exercised interactively (the offline demo has no conversations to open).
-- There are no mobile unit tests and no end-to-end tests. Planned: see the test strategy in `IMPLEMENTATION_PLAN.md` §5.
+- Mobile unit tests cover encryption only. Planned: see the test strategy in `IMPLEMENTATION_PLAN.md` §5.
 - Phase 0 and Release Gate A ran on Node v24.16.0. **In Phase 1 the backend unit and integration suites, `tsc`, lint and the web export were also run under Node 22.23.5** (obtained through npm) and passed; the GitHub workflow itself has still not run.
 
 ## G. Dependency vulnerabilities

@@ -33,8 +33,12 @@ import { FEATURES } from "@/lib/features";
 import Animated, { FadeInUp } from "react-native-reanimated";
 import { Image as MediaImage } from "expo-image";
 import { pickProfileImage, PickedImage } from "@/lib/imagePicker";
-import { isMediaActive, uploadEphemeralMedia } from "@/lib/media";
-import { PrivateImage } from "@/components/PrivateImage";
+import { isMediaActive, uploadChatPhoto } from "@/lib/media";
+import { useChatBlock, useReadMessage } from "@/lib/e2ee/hooks";
+import { isVerified, useEncryption } from "@/lib/e2ee";
+import { MessagePhoto } from "@/components/MessagePhoto";
+import { ChatBlockNotice } from "@/components/EncryptionNotice";
+import { SafetyNumber } from "@/components/SafetyNumber";
 import { SafetyActions } from "@/components/SafetyActions";
 import { useMatchPhotos, usePrivatePhotosEnabled } from "@/lib/privatePhotos";
 import { ProfileDetailsModal } from "@/components/ProfileDetailsModal";
@@ -72,6 +76,8 @@ export default function ChatThreadScreen() {
   const [safetyMenu, setSafetyMenu] = useState<{ messageId?: number } | null>(null);
   const unavailable = useAppStore(s => !!matchId && s.closedMatches.includes(matchId));
   const [viewedProfile, setViewedProfile] = useState<Profile | null>(null);
+  const [showSafetyNumber, setShowSafetyNumber] = useState(false);
+  const [sendError, setSendError] = useState("");
   useEffect(() => { if (viewedPhoto && !isMediaActive(viewedPhoto)) setViewedPhoto(null); }, [viewedPhoto, allMessages]);
   const listRef = useRef<FlatList<Message>>(null);
 
@@ -80,6 +86,9 @@ export default function ChatThreadScreen() {
 
   const match = matches.find((m) => m.id === matchId);
   const otherUser = match?.other_user;
+  const readMessage = useReadMessage();
+  const chatBlock = useChatBlock(otherUser);
+  const verified = useEncryption(s => !!otherUser && isVerified(s, otherUser.id)) && chatBlock !== "changed";
   const elena = otherUser?.id.endsWith("-elena") && otherUser.id.startsWith("demo-") ? otherUser : null;
   const privatePhotos = usePrivatePhotosEnabled();
   const photosMatchId = privatePhotos && otherUser && !unavailable ? matchId : undefined;
@@ -131,9 +140,16 @@ export default function ChatThreadScreen() {
     if (!text.trim() || !matchId) return;
     const bodyText = text.trim();
     setText("");
+    setSendError("");
     const sending = sendMessage(matchId, bodyText, "text");
     scrollToNewest();
-    await sending;
+    try {
+      await sending;
+    } catch (error) {
+      // Nothing was sent: give the text back
+      setText(current => current || bodyText);
+      setSendError(error instanceof Error ? error.message : "Your message was not sent. Please try again.");
+    }
   };
 
   // Computers: Enter sends and Shift+Enter adds a line. Touch keyboards have no Shift+Enter, so there
@@ -161,9 +177,9 @@ export default function ChatThreadScreen() {
     if (!pickedPhoto || !matchId || uploadingPhoto) return;
     setUploadingPhoto(true);
     try {
-      const media = isDemo ? { url: `data:${pickedPhoto.mimeType};base64,${pickedPhoto.base64}`, expires_at: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString() }
-        : await uploadEphemeralMedia(pickedPhoto.uri, "image", "chat", matchId);
-      await sendMessage(matchId, media.url, "image", media.expires_at);
+      const photo = isDemo ? { content: `data:${pickedPhoto.mimeType};base64,${pickedPhoto.base64}`, expiresAt: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString() }
+        : await uploadChatPhoto(pickedPhoto.uri, pickedPhoto.mimeType, matchId);
+      await sendMessage(matchId, photo.content, "image", photo);
       setPickedPhoto(null);
       scrollToNewest();
     } catch (error) { Alert.alert("Photo not sent", error instanceof Error ? error.message : "Please try again."); }
@@ -182,6 +198,8 @@ export default function ChatThreadScreen() {
     const isMe = msg.sender_id === user?.id;
     const failed = msg.status === "failed";
     const status = statusLabel(msg);
+    const content = readMessage(msg, otherUser);
+    const reportable = !isDemo && !isMe && typeof msg.id === "number";
     const time = new Date(msg.created_at).toLocaleTimeString([], {
       hour: "2-digit",
       minute: "2-digit",
@@ -193,9 +211,9 @@ export default function ChatThreadScreen() {
         style={[styles.bubbleRow, isMe ? styles.bubbleRowMe : styles.bubbleRowThem]}
       >
         <Pressable
-          disabled={msg.kind !== "image" && (!failed || !msg.client_id)}
-          onLongPress={!isDemo && !isMe && typeof msg.id === "number" ? () => setSafetyMenu({ messageId: Number(msg.id) }) : undefined}
-          accessibilityActions={!isDemo && !isMe && typeof msg.id === "number" ? [{ name: "report", label: "Report message" }] : undefined}
+          disabled={msg.kind !== "image" && !reportable && (!failed || !msg.client_id)}
+          onLongPress={reportable ? () => setSafetyMenu({ messageId: Number(msg.id) }) : undefined}
+          accessibilityActions={reportable ? [{ name: "report", label: "Report message" }] : undefined}
           onAccessibilityAction={event => { if (event.nativeEvent.actionName === "report") setSafetyMenu({ messageId: Number(msg.id) }); }}
           onPress={() => failed && msg.client_id ? retryMessage(msg.client_id) : msg.kind === "image" && setViewedPhoto(msg)}
           accessibilityRole={failed || msg.kind === "image" ? "button" : undefined}
@@ -208,11 +226,11 @@ export default function ChatThreadScreen() {
           ]}
         >
           {msg.kind === "image" ? <>
-            <PrivateImage uri={msg.body} style={{ width: 210, height: 260, borderRadius: 12 }} contentFit="cover" accessibilityLabel="Shared photo" />
+            <MessagePhoto message={msg} content={content} style={{ width: 210, height: 260, borderRadius: 12 }} contentFit="cover" accessibilityLabel="Shared photo" />
             <Text style={[styles.bubbleTime, { marginTop: 8 }]}>Photo · Deletes after 12 hours</Text>
-          </> : <Text style={styles.bubbleText}>{msg.body}</Text>}
+          </> : <Text style={[styles.bubbleText, content === null && styles.bubbleLocked]}>{content ?? (chatBlock === "changed" ? "Locked until you accept the new key." : "This message can’t be opened on this device.")}</Text>}
           <Text style={[styles.bubbleTime, failed && styles.bubbleTimeFailed]}>
-            {status ? `${time} · ${status}` : time}
+            {[time, !isDemo && !msg.encrypted && "Not encrypted", status].filter(Boolean).join(" · ")}
           </Text>
         </Pressable>
       </Animated.View>
@@ -291,7 +309,7 @@ export default function ChatThreadScreen() {
                   {otherUser?.name || "Match"}
                 </Text>
                 <Text style={styles.headerStatus}>
-                  {otherUser?.is_online ? "Active Now" : "Offline"}
+                  {otherUser?.is_online ? "Active Now" : "Offline"}{verified ? " · Verified" : ""}
                 </Text>
               </View>
             </View>
@@ -370,7 +388,7 @@ export default function ChatThreadScreen() {
               ) : thread?.hasMore === false || !thread ? (
                 <View style={styles.dateLabelWrap}>
                   <View style={styles.dateLabelInner}>
-                    <Text style={styles.dateLabelText}>Start of your conversation</Text>
+                    <Text style={styles.dateLabelText}>Start of your conversation{isDemo ? "" : " · New messages are end-to-end encrypted"}</Text>
                   </View>
                 </View>
               ) : null
@@ -379,7 +397,11 @@ export default function ChatThreadScreen() {
         )}
 
         {/* Input Bar */}
-        {!unavailable && <View style={styles.inputBar}>
+        {!unavailable && !!sendError && <Text accessibilityRole="alert" style={styles.sendError}>{sendError}</Text>}
+        {!unavailable && otherUser && chatBlock && (
+          <View style={styles.blockNotice}><ChatBlockNotice block={chatBlock} partner={otherUser} onCompare={() => setShowSafetyNumber(true)} /></View>
+        )}
+        {!unavailable && !chatBlock && <View style={styles.inputBar}>
           <Pressable
             onPress={() => setShowAttachmentSheet(true)}
             accessibilityRole="button"
@@ -430,8 +452,16 @@ export default function ChatThreadScreen() {
           <View style={safetyStyles.backdrop}>
             <View style={safetyStyles.sheet} accessibilityViewIsModal>
               {safetyMenu && <SafetyActions userId={otherUser?.id} matchId={matchId} name={otherUser?.name}
-                messageId={safetyMenu.messageId} closed={unavailable} onClose={() => setSafetyMenu(null)}
+                messageId={safetyMenu.messageId} closed={unavailable}
+                onSafetyNumber={() => { setSafetyMenu(null); setShowSafetyNumber(true); }} onClose={() => setSafetyMenu(null)}
                 onConnectionEnded={() => { setSafetyMenu(null); setViewedPhoto(null); setPickedPhoto(null); }} />}
+            </View>
+          </View>
+        </Modal>
+        <Modal visible={showSafetyNumber && !!otherUser} transparent animationType="fade" onRequestClose={() => setShowSafetyNumber(false)}>
+          <View style={safetyStyles.backdrop}>
+            <View style={safetyStyles.sheet} accessibilityViewIsModal>
+              {otherUser && <SafetyNumber partner={otherUser} onClose={() => setShowSafetyNumber(false)} />}
             </View>
           </View>
         </Modal>
@@ -452,7 +482,7 @@ export default function ChatThreadScreen() {
         <Modal visible={!unavailable && viewedPhoto !== null} transparent animationType="fade" onRequestClose={() => setViewedPhoto(null)}>
           <View style={{ flex: 1, backgroundColor: "#07030F", paddingTop: insets.top + 16, paddingBottom: insets.bottom + 16 }}>
             <Pressable accessibilityRole="button" accessibilityLabel="Close photo" onPress={() => setViewedPhoto(null)} style={{ alignSelf: "flex-end", padding: 16 }}><X color="#FFFFFF" size={24} /></Pressable>
-            {viewedPhoto && <PrivateImage uri={viewedPhoto.body} style={{ flex: 1 }} contentFit="contain" />}
+            {viewedPhoto && <MessagePhoto message={viewedPhoto} content={readMessage(viewedPhoto, otherUser)} style={{ flex: 1 }} contentFit="contain" />}
           </View>
         </Modal>
         {/* Attachment Modal */}
@@ -648,6 +678,7 @@ const styles = StyleSheet.create({
     fontSize: 15,
     lineHeight: 20,
   },
+  bubbleLocked: { fontStyle: "italic", opacity: 0.8 },
   bubbleSending: { opacity: 0.7 },
   bubbleFailed: {
     backgroundColor: "rgba(255, 46, 110, 0.18)",
@@ -664,6 +695,8 @@ const styles = StyleSheet.create({
   bubbleTimeFailed: { color: "#FF8FB1", fontFamily: "Inter_600SemiBold" },
 
   // Input
+  blockNotice: { paddingHorizontal: 16, paddingTop: 12 },
+  sendError: { color: "#FF8FB1", fontSize: 14, lineHeight: 20, paddingHorizontal: 16, paddingTop: 8, fontFamily: "Inter_400Regular" },
   inputBar: {
     flexDirection: "row",
     alignItems: "center",

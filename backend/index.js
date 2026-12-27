@@ -22,10 +22,12 @@ const demo = require("./demo");
 const images = require("./images");
 const media = require("./media");
 const privatePhotos = require("./privatePhotos");
+const encryptionKeys = require("./encryptionKeys");
 const onboarding = require("./onboarding");
 const oauth = require("./oauth");
 const eligibility = require("./eligibility");
 const safety = require("./safetyRoutes");
+const admin = require("./admin/routes");
 const { activeMatch, findMatch } = require("./memberSafety");
 
 const app = express();
@@ -143,6 +145,8 @@ app.use("/api/matches", matches);
 app.use("/api/safety", safety.router);
 app.use("/api/stories", media.storiesRouter);
 app.use("/api/private-photos", privatePhotos.router);
+app.use("/api/keys", encryptionKeys.router); // Public keys for end-to-end encrypted messages
+app.use("/api/admin", admin.router); // Staff only, with their own accounts and sessions
 
 // Root test endpoint
 app.get("/", (req, res) => {

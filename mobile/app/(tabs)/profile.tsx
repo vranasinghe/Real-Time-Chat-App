@@ -2,9 +2,11 @@ import React, { useState } from "react";
 import { View, Text, Pressable, ScrollView, Image } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
-import { User, Edit, Bell, Globe, LogOut, Key, ArrowRight, HelpCircle, FileText } from "lucide-react-native";
+import { User, Edit, Bell, Globe, LogOut, Key, ArrowRight, HelpCircle, FileText, Lock } from "lucide-react-native";
 import { useAppStore } from "@/lib/store";
 import { ConfirmSheet } from "@/components/ConfirmSheet";
+import { useEncryption } from "@/lib/e2ee";
+import { IS_WEB } from "@/lib/config";
 
 export default function MyProfileScreen() {
   const { user, signOut, isDemo } = useAppStore();
@@ -12,6 +14,11 @@ export default function MyProfileScreen() {
 
   const handleLogout = async () => {
     setShowLogoutModal(false);
+    const { status, codeSaved } = useEncryption.getState();
+    if (IS_WEB && status === "ready" && !codeSaved && !user?.is_demo) {
+      router.push({ pathname: "/profile/message-security", params: { leaving: "1" } });
+      return;
+    }
     await signOut();
     router.replace("/auth/sign-in");
   };
@@ -96,6 +103,7 @@ export default function MyProfileScreen() {
 
           {renderMenuItem(User, "Edit Profile", () => router.push("/profile/edit-profile"))}
           {renderMenuItem(Key, "Change Password", () => router.push("/profile/change-password"))}
+          {!isDemo && renderMenuItem(Lock, "Message security", () => router.push("/profile/message-security"))}
           {renderMenuItem(Bell, "Notification settings")}
           {renderMenuItem(Globe, "Language")}
           {renderMenuItem(HelpCircle, "Help Center", () => router.push("/profile/help-center"))}

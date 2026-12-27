@@ -8,6 +8,8 @@ const eligibility = require("./eligibility");
 
 const { visibleTo } = require("./demoAudience");
 const { canConnect, lockPair } = require("./memberSafety");
+const { publicKeysSql, refuseContent } = require("./encryptionKeys");
+const { maxEnvelopeLength } = require("./messageEnvelope");
 
 const router = express.Router();
 
@@ -26,14 +28,15 @@ function validateSwipe(body, swiperId) {
   if (!DIRECTIONS.has(direction)) return { error: "direction must be like, pass or super" };
   if (swipeeId === swiperId) return { error: "You cannot swipe on yourself" };
   let message = null;
+  const encrypted = body.encrypted === true;
   if (body.message !== undefined && body.message !== null) {
     if (typeof body.message !== "string") return { error: "message must be text" };
     message = body.message.trim() || null;
-    if (message && message.length > MAX_SWIPE_MESSAGE_LENGTH) {
+    if (message && message.length > (encrypted ? maxEnvelopeLength(MAX_SWIPE_MESSAGE_LENGTH) : MAX_SWIPE_MESSAGE_LENGTH)) {
       return { error: `message must be ${MAX_SWIPE_MESSAGE_LENGTH} characters or fewer` };
     }
   }
-  return { swipeeId, direction, message };
+  return { swipeeId, direction, message, encrypted: encrypted && !!message };
 }
 
 // Route: Record a swipe (like/pass/super). The swipe, the match and the opening
@@ -42,7 +45,7 @@ router.post("/", authenticateToken, eligibility.requireEligible, async (req, res
   const swiper_id = req.user.id;
   const input = validateSwipe(req.body, swiper_id);
   if (input.error) return res.status(400).json({ error: input.error });
-  const { swipeeId: swipee_id, direction, message } = input;
+  const { swipeeId: swipee_id, direction, message, encrypted } = input;
 
   try {
     const outcome = await db.withTransaction(async (q) => {
@@ -51,19 +54,23 @@ router.post("/", authenticateToken, eligibility.requireEligible, async (req, res
       await lockPair(q, swiper_id, swipee_id);
       const target = await q(`SELECT 1 FROM profiles p WHERE p.id = $1 AND ${visibleTo("$2", "p")} AND ${eligibility.candidateSql("p")} AND ${canConnect("$2", "p.id")}`, [swipee_id, swiper_id]);
       if (target.rows.length === 0) return { unavailable: true };
+      if (message) {
+        const refused = await refuseContent(q, { text: message, encrypted, senderId: swiper_id, recipientId: swipee_id });
+        if (refused) return { refused };
+      }
 
       await q(
-        `INSERT INTO swipes (swiper_id, swipee_id, direction, message)
-         VALUES ($1, $2, $3, $4)
+        `INSERT INTO swipes (swiper_id, swipee_id, direction, message, encrypted)
+         VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (swiper_id, swipee_id)
-         DO UPDATE SET direction = EXCLUDED.direction, message = EXCLUDED.message`,
-        [swiper_id, swipee_id, direction, message]
+         DO UPDATE SET direction = EXCLUDED.direction, message = EXCLUDED.message, encrypted = EXCLUDED.encrypted`,
+        [swiper_id, swipee_id, direction, message, encrypted]
       );
 
       if (direction !== "like" && direction !== "super") return { activeMatch: null };
 
       const mutual = await q(
-        `SELECT direction, message FROM swipes
+        `SELECT direction, message, encrypted FROM swipes
          WHERE swiper_id = $1 AND swipee_id = $2 AND (direction = 'like' OR direction = 'super')`,
         [swipee_id, swiper_id]
       );
@@ -84,19 +91,30 @@ router.post("/", authenticateToken, eligibility.requireEligible, async (req, res
       if (inserted.rows.length === 0) return { activeMatch: null }; // already matched
 
       const match = inserted.rows[0];
-      const other = await q("SELECT id, name, photos, birthdate, bio, is_online FROM profiles WHERE id = $1", [swipee_id]);
+      // The fictional Ivy showcase shares her sample album only with a mutual match.
+      await q(
+        `INSERT INTO private_photo_shares (match_id, owner_id)
+         SELECT $1, p.id FROM profiles p
+         WHERE p.id = $2 AND p.is_demo AND p.demo_room_id IS NOT NULL
+           AND p.id = 'demo-' || p.demo_room_id::text || '-showcase-ivy'
+           AND EXISTS (SELECT 1 FROM private_photos f WHERE f.owner_id = p.id AND f.deleted_at IS NULL)
+         ON CONFLICT DO NOTHING`,
+        [match.id, swipee_id]
+      );
+      const other = await q("SELECT id, name, photos, birthdate, bio, is_online, " + publicKeysSql("p.id") + " AS public_keys FROM profiles p WHERE id = $1", [swipee_id]);
 
       // Opening messages from the swipe notes, the older note first
       if (mutual.rows[0].message) {
-        await q("INSERT INTO messages (match_id, sender_id, body) VALUES ($1, $2, $3)", [match.id, swipee_id, mutual.rows[0].message]);
+        await q("INSERT INTO messages (match_id, sender_id, body, encrypted) VALUES ($1, $2, $3, $4)", [match.id, swipee_id, mutual.rows[0].message, mutual.rows[0].encrypted]);
       }
       if (message) {
-        await q("INSERT INTO messages (match_id, sender_id, body) VALUES ($1, $2, $3)", [match.id, swiper_id, message]);
+        await q("INSERT INTO messages (match_id, sender_id, body, encrypted) VALUES ($1, $2, $3, $4)", [match.id, swiper_id, message, encrypted]);
       }
 
       return { match, activeMatch: other.rows.length ? { match, profile: other.rows[0] } : null };
     });
 
+    if (outcome.refused) return res.status(outcome.refused.status).json(outcome.refused.data);
     if (outcome.unavailable) return res.status(404).json({ error: "That profile no longer exists" });
 
     // Tell both people only after the transaction committed

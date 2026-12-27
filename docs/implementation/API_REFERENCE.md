@@ -11,6 +11,8 @@ State after Phase 1 (2026-11-22). Every endpoint below exists in `backend/` and 
   - `session` a valid session of an **active** account (suspended / banned / deleted accounts get **401** with `account_suspended | account_banned | account_closed`; a revoked token gets `session_revoked`)
   - `adult` session + a valid date of birth that makes the member 18 or older
   - `eligible` everything above **plus** verified e-mail and a completed profile (all dating features). Failure: **403** `{ "code": "not_eligible", "reason": "<first reason>", "reasons": [...] }` with reasons from: `birthdate_required`, `invalid_birthdate`, `not_adult`, `email_unverified`, `profile_incomplete`, `account_closing`.
+  - `staff` a staff session (`/api/admin/*` only). Staff accounts are separate from members; no member session opens these routes
+  - `admin` a staff session whose role is `admin`; a moderator gets **403 `admin_only`**
 - Rate limits: 100 requests / 15 min on `/api/auth/*`, 300 / min on `/api/*`, failed logins 10 / 15 min per e-mail+IP, registration 20 / hour per IP (`REGISTER_RATE_LIMIT`), OAuth exchange 30 / 15 min. Exceeding any → `429 rate_limited`.
 - Dates of birth are `YYYY-MM-DD` strings (calendar days, no time zone). DATE columns are never returned as timestamps.
 
@@ -87,21 +89,33 @@ Required to complete: consent accepted, name, verified e-mail (when verification
 
 | Method & path | Notes |
 |---|---|
-| `GET /api/profiles/discovery?limit=` | other members who are themselves eligible (active, completed, adult, verified), not yet swiped, demo-isolated. **Public fields only**: `id, name, birthdate, gender, looking_for, bio, height_cm, interests, photos, is_online, match_percent, swipe_message`. No coordinates |
+| `GET /api/profiles/discovery?limit=` | other members who are themselves eligible (active, completed, adult, verified), not yet swiped, demo-isolated. **Public fields only**: `id, name, birthdate, gender, looking_for, bio, height_cm, interests, photos, is_online, match_percent, swipe_message, swipe_message_encrypted, public_keys`. No coordinates |
 | `GET /api/profiles/likes-you` | same projection and eligibility filter |
-| `POST /api/swipes` `{ swipee_id, direction: like\|pass\|super, message? }` | target must be an eligible member, otherwise **404 "That profile no longer exists"** (indistinguishable from a missing profile); mutual like creates the match in one transaction |
+| `POST /api/swipes` `{ swipee_id, direction: like\|pass\|super, message?, encrypted? }` | target must be an eligible member, otherwise **404 "That profile no longer exists"** (indistinguishable from a missing profile); mutual like creates the match in one transaction |
 | `POST /api/swipes/reset` | |
 | `GET /api/matches`, `GET /api/matches/conversations` | conversation list |
 | `POST /api/matches` `{ targetUserId }`, `POST /api/matches/quick` `{ profile_id }` | returns an existing match, or creates one only after a mutual like **and** if the other member is eligible (404 otherwise) |
 | `GET /api/matches/:matchId/messages?limit=&before=` | participants only |
-| `POST /api/matches/:matchId/messages` `{ body, kind?, client_id? }` | participants only; **403 `unavailable`** if the other participant is no longer eligible (suspended, banned, deleted, …); idempotent by `client_id` |
+| `POST /api/matches/:matchId/messages` `{ body, kind?, client_id?, encrypted?, media_id? }` | participants only; `encrypted: true` means `body` is an envelope (see "Encrypted messages"), and an encrypted photo names its upload in `media_id`; **403 `unavailable`** if the other participant is no longer eligible (suspended, banned, deleted, …); idempotent by `client_id` |
 | `POST /api/matches/:matchId/read` | |
-| `POST /api/media?purpose=chat\|story[&matchId=]` (raw bytes), `GET /api/media/:id` | 12-hour private media; story media of a member who is no longer eligible is hidden |
+| `POST /api/media?purpose=chat\|story[&matchId=]` (raw bytes), `GET /api/media/:id` | 12-hour private media; `&encrypted=1` (chat only) stores a locked photo as `application/octet-stream`, whose type the server cannot check; story media of a member who is no longer eligible is hidden |
 | `GET /api/private-photos`, `POST /api/private-photos` (raw bytes), `DELETE /api/private-photos/:id` | the member's own album: up to 6 photos, 5 MB each (409 `album_full`). A removed photo with an open report is hidden but kept until the report is reviewed. Demo accounts can use every private photo route inside their own room |
 | `GET /api/private-photos/:id` | photo bytes, `private, no-store`: the owner, or a member in an active match the owner shares with; everyone else gets 404 |
 | `GET /api/private-photos/matches/:matchId` | `{ sharing, my_count, partner_sharing, photos }` |
 | `PUT`, `DELETE /api/private-photos/matches/:matchId/share` | share the whole album with this match (409 `album_empty`), or stop; both can be repeated safely |
 | `GET/POST/DELETE /api/stories` | statuses; the feed omits members who are no longer eligible (your own are always shown to you) |
+
+## Encrypted messages (`/api/keys`, class `eligible`)
+
+| Method & path | Notes |
+|---|---|
+| `GET /api/keys/me` | `{ public_keys, backup }`: the member's public keys, oldest first (the last is current), and their locked key backup, or `null` |
+| `PUT /api/keys/me` `{ public_key, backup, replaces }` | saves the backup and makes a new key current. `replaces` names the key being replaced (`null` for the first); otherwise **409 `key_conflict`**. 30 / hour per IP (`KEY_RATE_LIMIT`) |
+
+- Other members' `public_keys` are included wherever their profile is returned.
+- Once either person has a key, a plain-text message or note is refused with **400 `encryption_required`**. An envelope must name both people's current keys, otherwise **409 `key_changed`**: refresh and send again.
+- A report of an encrypted message may include `messageKey`. The server uses it to open only that message and stores the text with `opened: true`. A missing or wrong key still saves the report, with `opened: false`.
+- The server never receives a private key or a recovery code. Design: `docs/superpowers/specs/2026-12-28-end-to-end-encryption-design.md`.
 
 ## Images and misc
 
@@ -116,8 +130,27 @@ Required to complete: consent accepted, name, verified e-mail (when verification
 
 - Connect with `auth: { token }` (native) or `auth: { ticket }` (web, from `socket-ticket`). The server accepts a connection only for a member who is **eligible** and whose account is **active**; otherwise `connect_error` (`not_eligible` or "Authentication token is invalid or expired").
 - Setting a member to `suspended | banned | deleted | pending_deletion` (`backend/accountStatus.js`) ends every session and **closes every live socket** of that member. `join_room` re-checks eligibility on every call.
-- Events (server → client): `new_message`, `messages_read`, `match_created`, `media_expired`, `stories_changed`, `status_change`, `private_photos_changed` (`{ match_id }` only: ask again).
+- Events (server → client): `new_message`, `messages_read`, `match_created`, `media_expired`, `stories_changed`, `status_change`, `private_photos_changed` (`{ match_id }` only: ask again), `encryption_key_changed` (`{ user_id }` only: ask again).
+
+## Staff (`/api/admin`)
+
+Used only by the dashboard in `admin/`. Every path answers **404** until `ADMIN_ORIGIN` and `ADMIN_TOTP_KEY` are set. The session is an `HttpOnly`, `SameSite=Strict` cookie that ends after 30 idle minutes or 8 hours. `POST` needs `X-Requested-With: dateza-admin` and an `Origin` equal to `ADMIN_ORIGIN`, otherwise **403 `csrf`**. Responses are never cached.
+
+| Method & path | Class | Notes |
+|---|---|---|
+| `POST /api/admin/login` `{ email, password, code }` | public | `{ staff: { email, role } }`. Any wrong value: the same **401 `invalid_credentials`**. A code works once. 10 failures / 15 min per e-mail and address, 50 tries / 15 min per address (`ADMIN_LOGIN_IP_LIMIT`) |
+| `GET /api/admin/me` | staff | `{ staff }` |
+| `POST /api/admin/logout` | staff | 204 |
+| `GET /api/admin/reports?status=open\|closed&limit&offset` | staff | `{ reports, total }`. Open: `underage` first, then oldest. Demo reports are left out. `limit` 1 to 100, default 50 |
+| `GET /api/admin/reports/:id` | staff | the report and its evidence. `message.text` is `null` for a sealed or photo message. Recorded as `report_viewed` |
+| `GET /api/admin/reports/:id/photo` | staff | the reported private photo. Recorded as `photo_viewed` |
+| `POST /api/admin/reports/:id/resolve` `{ outcome, note? }` | staff | `outcome` is `no_action` or `action_taken`. **409 `already_closed`** the second time. It does not change the member's account |
+| `POST /api/admin/reports/:id/suspend` `{ days, note }` | staff | suspends the reported member. `days` is `1`, `7`, `30` or `null` (until an admin lifts it). Only from `active` |
+| `POST /api/admin/reports/:id/ban` `{ note }` | admin | from `active` or `suspended` |
+| `POST /api/admin/reports/:id/reinstate` `{ note }` | admin | from `suspended` or `banned`; the member signs in again |
+
+The three account actions need a `note` (1 to 1,000 characters), work on open and closed reports, and leave the report as it is. A state that does not allow the action: **409 `status_conflict`**. The change and its audit row are saved together; the member's connections are closed after that. `GET /reports/:id` lists earlier actions on the member in `history`.
 
 ## Not available yet
 
-Blocking, reporting, unmatching, moderation/admin, notifications and push, account deletion and export, distance and location, discovery filters, typing indicators, voice and calls. See `IMPLEMENTATION_PLAN.md`.
+Appeals, notifications and push, account deletion and export, distance and location, discovery filters, typing indicators, voice and calls. See `IMPLEMENTATION_PLAN.md`.

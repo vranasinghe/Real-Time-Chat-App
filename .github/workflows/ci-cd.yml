@@ -86,6 +86,10 @@ jobs:
         working-directory: ./mobile
         run: npm ci
 
+      - name: Unit tests (end-to-end encryption)
+        working-directory: ./mobile
+        run: npm test
+
       - name: Verify TypeScript types
         working-directory: ./mobile
         run: npm run typecheck
@@ -100,6 +104,21 @@ jobs:
           # Placeholder HTTPS origin: the build only inlines it. No request is made to it.
           EXPO_PUBLIC_BACKEND_URL: https://api.example.com
         run: npm run export:web
+
+  admin-validation:
+    name: Admin Dashboard (types, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+          cache-dependency-path: 'admin/package-lock.json'
+      - working-directory: ./admin
+        run: npm ci
+      - working-directory: ./admin
+        run: npm run build
 
   dependency-audit:
     name: Dependency Vulnerability Report (informational)

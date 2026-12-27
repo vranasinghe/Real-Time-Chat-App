@@ -5,7 +5,7 @@ import { LegalDocument } from "@/components/LegalDocument";
 const SECTIONS = [
   {
     heading: "1. What we store about you",
-    body: "Your email address, name, date of birth, gender, who you are interested in, what you are looking for (if you chose to say), photos, interests, bio, height and age range (if you added them), the messages and photos you send in chats, your private photos, the statuses you post, and your likes and passes. We also store your hashed password (never the password itself), one-time codes used to verify your email or reset your password, and a record of the policy versions you accepted and when.",
+    body: "Your email address, name, date of birth, gender, who you are interested in, what you are looking for (if you chose to say), photos, interests, bio, height and age range (if you added them), the messages and photos you send in chats, your private photos, the statuses you post, and your likes and passes. For encrypted messages we also store your public encryption key and a backup of your private keys that is locked with your recovery code; we do not have the code. We also store your hashed password (never the password itself), one-time codes used to verify your email or reset your password, and a record of the policy versions you accepted and when.",
   },
   {
     heading: "2. How it is used",
@@ -13,7 +13,7 @@ const SECTIONS = [
   },
   {
     heading: "3. Who can see it",
-    body: "Other members can see the profile details you added, your photos and your age. Only the people you are matched with can read your messages and chat photos. Chat photos and statuses disappear after 12 hours. Your private photos can be seen only by the matches you choose to share them with, until you stop sharing, unmatch, block them or remove the photo; anyone who can see a photo could take a screenshot of it. If a private photo is reported, we keep a copy for review even if you remove it. Dateza staff can access stored data to operate and secure the service. Verification emails are sent through an email delivery provider. If you sign in with Google, Google tells us your name and verified email address.",
+    body: "Other members can see the profile details you added, your photos and your age. Only the people you are matched with can read your messages and chat photos. New messages, chat photos and notes sent with a like are end-to-end encrypted: they are locked on your device, and Dateza staff cannot read them on our servers. Messages sent before encryption was added, and any message marked “Not encrypted”, are not protected this way. We can still see who you message and when, the size of what you send, and whether it was read. If someone reports an encrypted message, their report lets us read that one message, not the rest of the chat. Chat photos and statuses disappear after 12 hours. Your private photos can be seen only by the matches you choose to share them with, until you stop sharing, unmatch, block them or remove the photo; anyone who can see a photo could take a screenshot of it. If a private photo is reported, we keep a copy for review even if you remove it. Dateza staff can access other stored data, including your profile, private photos and statuses, to operate and secure the service. Verification emails are sent through an email delivery provider. If you sign in with Google, Google tells us your name and verified email address.",
   },
   {
     heading: "4. Location",
@@ -25,7 +25,7 @@ const SECTIONS = [
   },
   {
     heading: "6. Security",
-    body: "Passwords are stored hashed. On the web your session is kept in a cookie that scripts cannot read; in the mobile app it is kept in the device's secure storage. Connections use HTTPS. No system is perfectly secure.",
+    body: "Passwords are stored hashed. On the web your session is kept in a cookie that scripts cannot read; in the mobile app it is kept in the device's secure storage. Your private encryption keys are kept in the device's secure storage in the mobile app, and in the browser's storage on the web until you log out. If you lose both your device and your recovery code, nobody can restore your encrypted messages. Connections use HTTPS. No system is perfectly secure.",
   },
   {
     heading: "7. Your choices and what is not available yet",

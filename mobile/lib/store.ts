@@ -13,6 +13,7 @@ import { ApiError, apiJson, authFetch, configureApi, fetchSocketTicket } from ".
 import { clearToken, loadToken, peekTabToken, saveToken } from "./tokenStore";
 import { filterQuery, type DiscoveryFilters } from "./discovery";
 import { isMediaActive, MEDIA_LIFETIME_MS, uploadEphemeralMedia } from "./media";
+import { forgetKeys, readMessage, sealMessage, sealNote, useEncryption, usesCurrentKeys } from "./e2ee";
 
 export { resolveMediaUrl };
 
@@ -127,6 +128,7 @@ interface AppState {
   createQuickMatch: (profile: Profile) => Promise<{ success: boolean; error?: string }>;
 
   // Swipe Actions
+  /** Throws only when a `message` could not be sent; the like is not recorded either. */
   recordSwipe: (swipeeId: string, direction: "like" | "pass" | "super", message?: string) => Promise<void>;
   clearActiveMatch: () => void;
   resetSwipes: () => void;
@@ -134,7 +136,8 @@ interface AppState {
   // Chat Actions
   closedMatches: string[];
   removeConnection: (matchId?: string, userId?: string) => void;
-  sendMessage: (matchId: string, body: string, kind?: "text" | "image" | "location", expiresAt?: string) => Promise<void>;
+  /** Throws, sending nothing, if the message cannot be encrypted. */
+  sendMessage: (matchId: string, body: string, kind?: "text" | "image" | "location", media?: { id?: string; expiresAt: string }) => Promise<void>;
   retryMessage: (clientId: string) => Promise<void>;
   receiveMessage: (message: Message) => void;
   loadMessagesForMatch: (matchId: string) => Message[];
@@ -204,6 +207,10 @@ function resetRealtime() {
 // expired sessions and switching accounts. Never touches the network.
 async function clearSessionLocal(demoEnded = false) {
   resetRealtime();
+  useEncryption.getState().stop();
+  const previous = useAppStore.getState().user;
+  // A demo ends with its session. A member's keys stay on the device: an expired session must not cost them their messages.
+  if (previous?.is_demo) await forgetKeys(previous.id, true).catch(() => {});
   await clearToken();
   useAppStore.setState({
     user: null,
@@ -244,6 +251,7 @@ async function establishSession(data: { token?: string; user: Profile }, profile
     await clearToken();
   }
   resetRealtime();
+  useEncryption.getState().stop();
   useAppStore.setState({
     isDemo: false,
     token,
@@ -654,6 +662,7 @@ export const useAppStore = create<AppState>()(
 
       signOut: async () => {
         const wasLive = isLiveSession(get());
+        const { user } = get();
         // Ask the server to clear the web cookie (native just discards its token).
         // Never let a network failure keep the user signed in locally.
         if (wasLive) {
@@ -664,6 +673,8 @@ export const useAppStore = create<AppState>()(
           }
         }
         await clearSessionLocal();
+        // A browser has no secure storage and may be shared, so the keys go too. The recovery code brings them back.
+        if (wasLive && IS_WEB && user) await forgetKeys(user.id, false).catch(e => console.warn("Could not remove the encryption keys", e));
       },
 
       // Changes the password on the server. Every OTHER device is signed out; this one gets
@@ -741,6 +752,11 @@ export const useAppStore = create<AppState>()(
         const isLive = isLiveSession(get());
         if (!user) return;
 
+        // Locked before anything is recorded, so a note that cannot be locked sends nothing.
+        const target = message ? [...profiles, ...get().likesYou].find(p => p.id === swipeeId) : undefined;
+        if (isLive && message && !target) throw new Error("This profile is no longer available.");
+        const note = isLive && message && target ? sealNote(user.id, target, target.name, message) : undefined;
+
         const newSwipe: Swipe = {
           id: Math.random().toString(),
           swiper_id: user.id,
@@ -760,7 +776,7 @@ export const useAppStore = create<AppState>()(
               headers: {
                 "Content-Type": "application/json",
               },
-              body: JSON.stringify({ swipee_id: swipeeId, direction, message }),
+              body: JSON.stringify({ swipee_id: swipeeId, direction, message: note, encrypted: !!note }),
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || "Recording swipe failed");
@@ -780,6 +796,12 @@ export const useAppStore = create<AppState>()(
             await get().fetchLikesYou();
           } catch (e) {
             console.error("Express swipe insert failure", e);
+            if (note) {
+              // Offer the profile again, with the member's newest key
+              set((state) => ({ swipes: state.swipes.filter((s) => s.id !== newSwipe.id) }));
+              void get().fetchDiscoveryProfiles();
+              throw new Error("Your message was not sent. Please try again.");
+            }
           }
         } else {
           // Mock Match Logic: 60% chance of a match if they "like" or "super" a mock profile
@@ -829,21 +851,23 @@ export const useAppStore = create<AppState>()(
         await get().fetchDiscoveryProfiles();
       },
 
-      sendMessage: async (matchId, body, kind = "text", expiresAt) => {
+      sendMessage: async (matchId, body, kind = "text", media) => {
         const { user } = get();
         const isLive = isLiveSession(get());
         const text = body.trim();
         if (!user || !text) return;
 
         const clientId = generateClientId();
+        const address = { match_id: matchId, sender_id: user.id, kind, client_id: clientId };
+        const partner = get().matches.find((m) => m.id === matchId)?.other_user;
+        if (isLive && !partner) throw new Error("This conversation is not available right now.");
         const optimistic: Message = {
           id: `local-${clientId}`,
-          client_id: clientId,
-          match_id: matchId,
-          sender_id: user.id,
-          body: text,
-          kind,
-          ...(kind === "image" ? { expires_at: expiresAt || new Date(Date.now() + MEDIA_LIFETIME_MS).toISOString() } : {}),
+          ...address,
+          // Locked straight away, so the text is never written to this device's storage
+          ...(isLive && partner ? { body: sealMessage(address, partner, partner.name, text), encrypted: true } : { body: text }),
+          media_id: media?.id,
+          ...(kind === "image" ? { expires_at: media?.expiresAt || new Date(Date.now() + MEDIA_LIFETIME_MS).toISOString() } : {}),
           created_at: new Date().toISOString(),
           status: isLive ? "sending" : "sent",
         };
@@ -1097,6 +1121,9 @@ export const useAppStore = create<AppState>()(
           // The server puts every socket in its user's personal room, so there are
           // no per-match rooms to join. On (re)connect, catch up on anything missed.
           conn.on("connect", () => {
+            const me = get().user;
+            // Another device may have changed the key while this one was away.
+            if (me) void useEncryption.getState().start(me.id, !!me.is_demo);
             // Also re-check private photos: a "stopped sharing" event may have been missed while offline.
             set(state => ({ socketConnected: true, privatePhotosRevision: state.privatePhotosRevision + 1 }));
             get().fetchMatches();
@@ -1117,6 +1144,11 @@ export const useAppStore = create<AppState>()(
             const target = state.matches.find(match => match.id === match_id)?.other_user?.id;
             state.removeConnection(match_id ?? undefined, target);
             void Promise.all([state.fetchMatches(), state.fetchDiscoveryProfiles(), state.fetchLikesYou(), state.fetchStories()]);
+          });
+          conn.on("encryption_key_changed", ({ user_id }: { user_id: string }) => {
+            const me = get().user;
+            if (me?.id === user_id) void useEncryption.getState().start(me.id, !!me.is_demo);
+            else void get().fetchMatches();
           });
           conn.on("private_photos_changed", () => { set(state => ({ privatePhotosRevision: state.privatePhotosRevision + 1 })); });
           conn.on("stories_changed", () => { void get().fetchStories(); });
@@ -1265,7 +1297,7 @@ configureApi({
 
 // Sends (or re-sends) a message to the backend. The client_id makes retries safe:
 // the server returns the stored copy instead of creating a duplicate.
-async function postMessage(msg: Message): Promise<void> {
+async function postMessage(msg: Message, mayRetry = true): Promise<void> {
   const markFailed = () =>
     useAppStore.setState((state) => ({
       messages: state.messages.map((m) =>
@@ -1279,12 +1311,20 @@ async function postMessage(msg: Message): Promise<void> {
   }
 
   try {
+    const body = lockedForNow(msg);
     const res = await authFetch(`/api/matches/${msg.match_id}/messages`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ body: msg.body, kind: msg.kind, client_id: msg.client_id }),
+      body: JSON.stringify({ body, kind: msg.kind, client_id: msg.client_id, encrypted: true, media_id: msg.media_id ?? undefined }),
     });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 409 && data.code === "key_changed" && mayRetry) {
+      // Learn the new key, then try once more. If the member has to accept it first, lockedForNow throws and the message waits.
+      const { user, fetchMatches } = useAppStore.getState();
+      if (user) await useEncryption.getState().start(user.id, !!user.is_demo);
+      await fetchMatches();
+      return postMessage(msg, false);
+    }
     if (!res.ok) throw new Error(data.error || `Send failed (${res.status})`);
     const state = useAppStore.getState();
     if (state.user?.id === msg.sender_id) state.receiveMessage({ ...data, status: "sent" });
@@ -1292,4 +1332,15 @@ async function postMessage(msg: Message): Promise<void> {
     console.error("Send message failed:", e);
     markFailed();
   }
+}
+
+// The message as the server will accept it now. One that waited while a key changed (or was written by an older version of
+// the app) is locked again with the current keys. Throws if that is not possible; it is never sent unlocked.
+function lockedForNow(msg: Message): string {
+  const partner = useAppStore.getState().matches.find((m) => m.id === msg.match_id)?.other_user;
+  if (!partner || !msg.client_id) throw new Error("This conversation is not available right now.");
+  if (msg.encrypted && usesCurrentKeys(msg.body, partner)) return msg.body;
+  const text = readMessage(useEncryption.getState(), msg, msg.sender_id, partner);
+  if (text === null) throw new Error("This message can no longer be opened on this device.");
+  return sealMessage({ ...msg, client_id: msg.client_id }, partner, partner.name, text);
 }

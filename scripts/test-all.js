@@ -2,8 +2,10 @@
 //
 //   backend unit tests            no database
 //   backend integration tests     a throwaway LOCAL PostgreSQL cluster, started and stopped here
+//   mobile unit tests             encryption, no device needed
 //   mobile type check             tsc --noEmit
 //   mobile lint                   zero warnings allowed
+//   admin dashboard build         types and bundle
 //   web export                    expo export --platform web (skip with --skip-export)
 //
 // Every step runs even if an earlier one fails; the summary at the end lists all results and
@@ -18,8 +20,10 @@ const skipExport = process.argv.includes("--skip-export");
 const steps = [
   ["backend unit tests", ["--prefix", "backend", "test"]],
   ["backend integration tests", ["--prefix", "backend", "run", "test:integration:local"]],
+  ["mobile unit tests", ["--prefix", "mobile", "test"]],
   ["mobile type check", ["--prefix", "mobile", "run", "typecheck"]],
   ["mobile lint (0 warnings)", ["--prefix", "mobile", "run", "lint", "--", "--max-warnings", "0"]],
+  ["admin dashboard build", ["--prefix", "admin", "run", "build"]],
 ];
 if (!skipExport) steps.push(["web export", ["--prefix", "mobile", "run", "export:web"]]);
 

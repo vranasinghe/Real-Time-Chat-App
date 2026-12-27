@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Platform } from "react-native";
 import { API_BASE, BACKEND_URL } from "./config";
-import { authFetch } from "./api";
+import { ALLOWED_IMAGE_TYPES } from "./imagePicker";
+import { apiJson, authFetch } from "./api";
+import { lockPhoto } from "./e2ee";
+import { openPhoto, toBase64 } from "./e2ee/core";
 
 export const MEDIA_LIFETIME_MS = 12 * 60 * 60 * 1000;
 export const isMediaActive = (item: { created_at: string; expires_at?: string | null }, now = Date.now()) =>
@@ -50,6 +53,45 @@ export async function readLocalFile(uri: string): Promise<ArrayBuffer> {
   const response = await fetch(uri);
   if (!response.ok) throw new Error("Could not read the selected file.");
   return response.arrayBuffer();
+}
+
+/** What an encrypted photo message says: which upload it is, and how to open and show it. */
+interface PhotoContent { id: string; key: string; type: string }
+
+/** Locks a photo on this device and uploads it. `content` is the text of the message to send (see PhotoContent). */
+export async function uploadChatPhoto(uri: string, type: string, matchId: string) {
+  const photo = new Uint8Array(await readLocalFile(uri));
+  if (!photo.length || photo.length > 5 * 1024 * 1024) throw new Error("Photos must be 5 MB or smaller.");
+  const { key, sealed } = lockPhoto(photo);
+  const media = await apiJson<{ id: string; expires_at: string }>(`/api/media?purpose=chat&encrypted=1&matchId=${encodeURIComponent(matchId)}`, {
+    method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: sealed as BodyInit,
+  });
+  return { id: media.id, expiresAt: media.expires_at, content: JSON.stringify({ id: media.id, key, type } satisfies PhotoContent) };
+}
+
+/** Downloads and opens an encrypted chat photo. Returns null while loading or if it cannot be shown (`failed`). */
+export function useChatPhoto(content: string | null) {
+  const [state, setState] = useState<{ uri: string | null; failed: boolean }>({ uri: null, failed: false });
+  useEffect(() => {
+    setState({ uri: null, failed: content === null });
+    if (content === null) return;
+    let alive = true;
+    let blobUrl: string | null = null;
+    const load = async () => {
+      const { id, key, type } = JSON.parse(content) as PhotoContent;
+      // The server cannot check an encrypted file, so only plain picture types are ever shown.
+      if (!/^[0-9a-f-]{36}$/i.test(id) || !ALLOWED_IMAGE_TYPES.includes(type)) throw new Error("Not a photo");
+      const response = await authFetch(`/api/media/${id}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const photo = openPhoto(key, new Uint8Array(await response.arrayBuffer()));
+      if (!alive) return;
+      if (Platform.OS === "web") blobUrl = URL.createObjectURL(new Blob([photo as BlobPart], { type }));
+      setState({ uri: blobUrl ?? `data:${type};base64,${toBase64(photo)}`, failed: false });
+    };
+    load().catch(() => { if (alive) setState({ uri: null, failed: true }); });
+    return () => { alive = false; if (blobUrl) URL.revokeObjectURL(blobUrl); };
+  }, [content]);
+  return state;
 }
 
 export async function uploadEphemeralMedia(uri: string, type: "image" | "video", purpose: "chat" | "story", matchId?: string) {

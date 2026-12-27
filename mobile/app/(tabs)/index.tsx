@@ -56,6 +56,8 @@ export default function DiscoveryScreen() {
   const [showFilters, setShowFilters] = useState(false);
   const [icebreakerModalVisible, setIcebreakerModalVisible] = useState(false);
   const [icebreakerText, setIcebreakerText] = useState("");
+  const [icebreakerError, setIcebreakerError] = useState("");
+  const [sendingIcebreaker, setSendingIcebreaker] = useState(false);
   const [selectedProfileForIcebreaker, setSelectedProfileForIcebreaker] = useState<Profile | null>(null);
   const [viewedProfile, setViewedProfile] = useState<Profile | null>(null);
 
@@ -277,17 +279,26 @@ export default function DiscoveryScreen() {
   const handleMessagePress = (profile: Profile) => {
     setSelectedProfileForIcebreaker(profile);
     setIcebreakerText("");
+    setIcebreakerError("");
     setIcebreakerModalVisible(true);
   };
 
   const handleSendIcebreaker = async () => {
-    if (!selectedProfileForIcebreaker) return;
+    if (!selectedProfileForIcebreaker || sendingIcebreaker) return;
     
     const messageToSend = icebreakerText.trim();
-    setIcebreakerModalVisible(false);
-    
+
     // Swipe the profile as like, sending the icebreaker message note
-    await recordSwipe(selectedProfileForIcebreaker.id, "like", messageToSend || undefined);
+    setSendingIcebreaker(true);
+    try {
+      await recordSwipe(selectedProfileForIcebreaker.id, "like", messageToSend || undefined);
+    } catch (e) {
+      setIcebreakerError(e instanceof Error ? e.message : "Your message was not sent. Please try again.");
+      return;
+    } finally {
+      setSendingIcebreaker(false);
+    }
+    setIcebreakerModalVisible(false);
     
     Alert.alert(
       "Icebreaker Sent! 💌",
@@ -456,6 +467,7 @@ export default function DiscoveryScreen() {
               <Text style={styles.charCount}>
                 {icebreakerText.length}/200
               </Text>
+              {!!icebreakerError && <Text accessibilityRole="alert" style={{ color: "#FF8FB1", fontSize: 14, lineHeight: 20, marginBottom: 12 }}>{icebreakerError}</Text>}
 
               <View style={styles.modalButtons}>
                 <Pressable
@@ -466,9 +478,10 @@ export default function DiscoveryScreen() {
                 </Pressable>
                 <Pressable
                   onPress={handleSendIcebreaker}
+                  disabled={sendingIcebreaker}
                   style={[styles.modalBtn, styles.modalSendBtn]}
                 >
-                  <Text style={styles.modalBtnTextSend}>Send Note</Text>
+                  <Text style={styles.modalBtnTextSend}>{sendingIcebreaker ? "Sending…" : "Send Note"}</Text>
                 </Pressable>
               </View>
             </Pressable>

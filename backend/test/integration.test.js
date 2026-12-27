@@ -30,6 +30,7 @@ process.env.DEMO_RATE_LIMIT = "100000";
 process.env.AUTH_RATE_LIMIT = "100000"; // the many sign-ups below would trip the per-IP limit
 process.env.REGISTER_RATE_LIMIT = "100000";
 process.env.API_RATE_LIMIT = "100000";
+process.env.KEY_RATE_LIMIT = "100000";
 delete process.env.RENDER;
 delete process.env.RESEND_API_KEY;
 
@@ -1459,7 +1460,7 @@ test("the current migrations upgrade a pre-Phase-1 database without changing exi
       "015_discovery_filters.sql",
       "016_private_demo_rooms.sql",
       "017_private_photos.sql",
-      "018_demo_partner.sql",
+      "018_demo_partner.sql", "019_end_to_end_encryption.sql", "020_admin.sql",
     ]);
     assert.deepEqual(await db.runMigrations({ dir: MIGRATIONS_DIR, targetPool: pool, databaseUrl, env }), [], "re-running changes nothing");
 
@@ -1510,7 +1511,7 @@ test("the current migrations upgrade a pre-Phase-1 database without changing exi
         "015_discovery_filters.sql",
         "016_private_demo_rooms.sql",
         "017_private_photos.sql",
-        "018_demo_partner.sql",
+        "018_demo_partner.sql", "019_end_to_end_encryption.sql", "020_admin.sql",
       ]
     );
   });
@@ -1609,8 +1610,8 @@ void session;
 
 
 // ---- expiring chat photos and statuses -------------------------------------------------
-async function uploadMedia(client, bytes, purpose = "story", matchId) {
-  return fetch(base + `/api/media?purpose=${purpose}${matchId ? `&matchId=${encodeURIComponent(matchId)}` : ""}`, {
+async function uploadMedia(client, bytes, purpose = "story", matchId, extra = "") {
+  return fetch(base + `/api/media?purpose=${purpose}${matchId ? `&matchId=${encodeURIComponent(matchId)}` : ""}${extra}`, {
     method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Requested-With": "dateza", Origin: ORIGIN,
       ...(client.cookie ? { Cookie: client.cookie } : {}), ...(client.token ? { Authorization: `Bearer ${client.token}` } : {}) },
     body: bytes,
@@ -2071,12 +2072,17 @@ test("Ivy is a demo account: she chats with Alex and shares private photos only 
   assert.equal((await ivy.client.call("POST", `/api/matches/${ivy.room.matchId}/messages`, { body: "Hi Alex" })).status, 201);
 
   const album = `${PRIVATE}/matches/${ivy.room.matchId}`;
+  const initialAlbum = await ivy.client.call("GET", PRIVATE);
+  assert.equal(initialAlbum.status, 200);
+  assert.equal(initialAlbum.data.photos.length, 1, "Ivy's tennis photo starts in her private album");
+  const tennisPhoto = initialAlbum.data.photos[0];
+  assert.equal(await photoStatus(alex, tennisPhoto.url), 404, "the tennis photo is private until Ivy shares it");
   const photo = await uploadPrivate(ivy.client);
   assert.equal(photo.status, 201, JSON.stringify(photo.data));
   assert.equal(await photoStatus(alex, photo.data.url), 404, "a demo match alone reveals nothing");
   assert.equal((await ivy.client.call("PUT", `${album}/share`)).status, 200);
   assert.equal(await photoStatus(alex, photo.data.url), 200);
-  assert.deepEqual((await alex.call("GET", album)).data.photos.map(p => p.id), [photo.data.id]);
+  assert.deepEqual((await alex.call("GET", album)).data.photos.map(p => p.id), [tennisPhoto.id, photo.data.id]);
 
   const otherRoom = await createDemo("ivy");
   const member = await signUpNative("private-demo-outsider");
@@ -2152,4 +2158,159 @@ test("a reported private photo stays as evidence after its owner deletes it, unt
   await db.query("UPDATE user_reports SET reviewed_at = now() WHERE id = $1", [created.data.id]);
   await purgeReviewedPhotos();
   assert.equal((await stored()).rowCount, 0);
+});
+
+// ---- end-to-end encryption -------------------------------------------------------------
+
+const { newPublicKey, sealForTest } = require("./sealForTest");
+const { messageContext, noteContext } = require("../messageEnvelope");
+
+const saveKey = (client, publicKey, replaces = null, backup = "bG9ja2Vk") =>
+  client.call("PUT", "/api/keys/me", { public_key: publicKey, replaces, backup });
+async function giveKey(member) {
+  const key = newPublicKey();
+  assert.equal((await saveKey(member.c, key)).status, 204);
+  return key;
+}
+function sealedMessage(from, fromKey, toKey, matchId, text, kind = "text") {
+  const client_id = crypto.randomUUID();
+  const context = messageContext({ match_id: matchId, sender_id: from.user.id, kind, client_id });
+  const { envelope, messageKey } = sealForTest(fromKey, toKey, text, context);
+  return { messageKey, post: { body: envelope, kind, client_id, encrypted: true } };
+}
+
+test("encryption keys: saved with a locked backup, replaced only knowingly, and never exposing another member's backup", async () => {
+  const { a, b, matchId } = await matchedPair();
+  assert.equal((await new WebClient().call("GET", "/api/keys/me")).status, 401);
+  assert.deepEqual((await a.c.call("GET", "/api/keys/me")).data, { public_keys: [], backup: null });
+  for (const bad of [{}, { public_key: "short", backup: "x" }, { public_key: newPublicKey(), backup: "not base64url!" }, { public_key: newPublicKey(), backup: "A".repeat(20001) }]) {
+    assert.equal((await a.c.call("PUT", "/api/keys/me", bad)).status, 400);
+  }
+
+  const socket = await nativeSocket(b.c);
+  try {
+    const announced = nextEvent(socket, "encryption_key_changed");
+    const first = await giveKey(a);
+    assert.deepEqual(await announced, { user_id: a.user.id });
+    assert.equal((await saveKey(a.c, first, null, "bmV3")).status, 204, "the same key with a new backup");
+    assert.deepEqual((await a.c.call("GET", "/api/keys/me")).data, { public_keys: [first], backup: "bmV3" });
+
+    const second = newPublicKey();
+    const conflict = await saveKey(a.c, second);
+    assert.equal(conflict.status, 409, "a second device cannot overwrite the key by accident");
+    assert.equal(conflict.data.code, "key_conflict");
+    assert.equal((await saveKey(a.c, second, first)).status, 204);
+    assert.equal((await saveKey(a.c, first, second)).status, 409, "an old key cannot come back");
+
+    const seen = (await b.c.call("GET", "/api/matches/conversations")).data.find(m => m.id === matchId).other_user;
+    assert.deepEqual(seen.public_keys, [first, second], "oldest first, the current one last");
+    assert.ok(!("backup" in seen));
+  } finally { socket.disconnect(); }
+
+  const race = await Promise.all([saveKey(b.c, newPublicKey()), saveKey(b.c, newPublicKey())]);
+  assert.deepEqual(race.map(r => r.status).sort(), [204, 409], "two devices setting up at once: one wins");
+});
+
+test("encrypted messages: the server stores what it cannot read and refuses plain text once a key exists", async () => {
+  const { a, b, matchId } = await matchedPair();
+  const path = `/api/matches/${matchId}/messages`;
+  assert.equal((await a.c.call("POST", path, { body: "before keys" })).status, 201, "older apps work until someone has a key");
+  const aKey = await giveKey(a);
+  for (const sender of [a, b]) {
+    const plain = await sender.c.call("POST", path, { body: "plain" });
+    assert.equal(plain.status, 400);
+    assert.equal(plain.data.code, "encryption_required");
+  }
+  const bKey = await giveKey(b);
+
+  const socket = await nativeSocket(b.c);
+  try {
+    const event = nextEvent(socket, "new_message");
+    const { post } = sealedMessage(a, aKey, bKey, matchId, "ක".repeat(2000));
+    const sent = await a.c.call("POST", path, post);
+    assert.equal(sent.status, 201);
+    assert.equal(sent.data.body, post.body);
+    assert.equal(sent.data.encrypted, true);
+    assert.equal((await event).encrypted, true);
+    assert.equal((await a.c.call("POST", path, post)).status, 200, "a retry stores nothing new");
+    const listed = (await b.c.call("GET", path)).data;
+    assert.deepEqual(listed.map(m => [m.body, m.encrypted]), [["before keys", false], [post.body, true]]);
+    const conversation = (await b.c.call("GET", "/api/matches/conversations")).data.find(m => m.id === matchId);
+    assert.equal(conversation.last_message.encrypted, true);
+  } finally { socket.disconnect(); }
+
+  const good = sealedMessage(a, aKey, bKey, matchId, "x").post;
+  assert.equal((await a.c.call("POST", path, { ...good, body: "not an envelope" })).status, 400);
+  assert.equal((await a.c.call("POST", path, { ...good, client_id: undefined })).status, 400);
+  assert.equal((await a.c.call("POST", path, { ...good, body: "A".repeat(9000) })).status, 400);
+  for (const [from, to] of [[bKey, aKey], [aKey, newPublicKey()], [newPublicKey(), bKey]]) {
+    const wrong = await a.c.call("POST", path, sealedMessage(a, from, to, matchId, "x").post);
+    assert.equal(wrong.status, 409);
+    assert.equal(wrong.data.code, "key_changed");
+  }
+});
+
+test("encrypted chat photos: stored unread, only for chats, and tied to an encrypted message", async () => {
+  const { a, b, matchId } = await matchedPair();
+  const path = `/api/matches/${matchId}/messages`;
+  const plainPhoto = await (await uploadMedia(a.c, PNG_1PX, "chat", matchId)).json();
+  const [aKey, bKey] = [await giveKey(a), await giveKey(b)];
+  const locked = crypto.randomBytes(500);
+  assert.equal((await uploadMedia(a.c, locked, "chat", matchId)).status, 400, "unknown bytes need the encrypted flag");
+  assert.equal((await uploadMedia(a.c, locked, "story", undefined, "&encrypted=1")).status, 400, "statuses cannot use it");
+  const upload = await uploadMedia(a.c, locked, "chat", matchId, "&encrypted=1");
+  assert.equal(upload.status, 201);
+  const media = await upload.json();
+  const got = await fetch(base + media.url, { headers: mediaHeaders(b.c) });
+  assert.equal(got.headers.get("content-type"), "application/octet-stream");
+  assert.deepEqual(Buffer.from(await got.arrayBuffer()), locked);
+
+  const { post } = sealedMessage(a, aKey, bKey, matchId, "photo details", "image");
+  assert.equal((await a.c.call("POST", path, post)).status, 400, "the upload must be named");
+  assert.equal((await a.c.call("POST", path, { ...post, media_id: plainPhoto.id })).status, 400, "an unencrypted upload is refused");
+  const sent = await a.c.call("POST", path, { ...post, media_id: media.id });
+  assert.equal(sent.status, 201);
+  assert.equal(sent.data.expires_at, media.expires_at);
+});
+
+test("notes sent with a like are encrypted and become the opening messages", async () => {
+  const a = await signUpWeb("note-a");
+  const b = await signUpNative("note-b");
+  for (const [who, g, l] of [[a, "female", "male"], [b, "male", "female"]]) {
+    await who.c.call("POST", "/api/auth/complete-setup", { gender: g, looking_for: l });
+  }
+  const [aKey, bKey] = [await giveKey(a), await giveKey(b)];
+  const plain = await a.c.call("POST", "/api/swipes", { swipee_id: b.user.id, direction: "like", message: "plain note" });
+  assert.equal(plain.data.code, "encryption_required");
+  assert.equal((await db.query("SELECT 1 FROM swipes WHERE swiper_id = $1", [a.user.id])).rowCount, 0, "nothing was saved");
+
+  const note = sealForTest(aKey, bKey, "ක".repeat(500), noteContext(a.user.id, b.user.id)).envelope;
+  assert.equal((await a.c.call("POST", "/api/swipes", { swipee_id: b.user.id, direction: "like", message: note, encrypted: true })).status, 200);
+  const likes = (await b.c.call("GET", "/api/profiles/discovery?limit=50")).data.find(p => p.id === a.user.id);
+  if (likes) assert.deepEqual([likes.swipe_message, likes.swipe_message_encrypted, likes.public_keys], [note, true, [aKey]]);
+  const match = (await b.c.call("POST", "/api/swipes", { swipee_id: a.user.id, direction: "like" })).data.activeMatch;
+  assert.deepEqual(match.profile.public_keys, [aKey]);
+  const messages = (await b.c.call("GET", `/api/matches/${match.match.id}/messages`)).data;
+  assert.deepEqual(messages.map(m => [m.body, m.encrypted, m.client_id]), [[note, true, null]]);
+});
+
+test("reporting an encrypted message opens that message only, and a made-up key proves nothing", async () => {
+  const { a, b, matchId } = await matchedPair();
+  const path = `/api/matches/${matchId}/messages`;
+  const [aKey, bKey] = [await giveKey(a), await giveKey(b)];
+  const bad = sealedMessage(b, bKey, aKey, matchId, "an abusive message");
+  const other = sealedMessage(b, bKey, aKey, matchId, "a private message");
+  const badId = (await b.c.call("POST", path, bad.post)).data.id;
+  const otherId = (await b.c.call("POST", path, other.post)).data.id;
+  const report = async (messageId, messageKey) => {
+    const saved = await a.c.call("POST", "/api/safety/reports", { matchId, messageId, messageKey, reason: "harassment" });
+    assert.equal(saved.status, 201);
+    return (await db.query("SELECT evidence FROM user_reports WHERE id = $1", [saved.data.id])).rows[0].evidence.message;
+  };
+  const opened = await report(badId, bad.messageKey);
+  assert.equal(opened.body, "an abusive message");
+  assert.equal(opened.opened, true);
+  const locked = await report(otherId, bad.messageKey);
+  assert.equal(locked.body, other.post.body, "the other message stays locked");
+  assert.equal(locked.opened, false);
 });

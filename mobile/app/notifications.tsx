@@ -5,6 +5,7 @@ import { router } from "expo-router";
 import { ArrowLeft, MoreHorizontal, Heart, MessageSquare, UserCheck } from "lucide-react-native";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { useAppStore } from "@/lib/store";
+import { useReadMessage } from "@/lib/e2ee/hooks";
 
 interface NotificationItem {
   id: string;
@@ -16,6 +17,7 @@ interface NotificationItem {
 
 export default function NotificationsScreen() {
   const { matches, messages, likesYou, user } = useAppStore();
+  const readMessage = useReadMessage();
 
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -56,10 +58,11 @@ export default function NotificationsScreen() {
 
   const messageNotifications = lastMessages.map((msg) => {
     const m = matches.find((match) => match.id === msg.match_id);
+    const text = msg.kind === "image" ? null : readMessage(msg, m?.other_user);
     return {
       id: `notif-msg-${msg.id}`,
       type: "message" as const,
-      text: `${m?.other_user?.name || "Someone"} sent you a message: "${msg.body}"`,
+      text: `${m?.other_user?.name || "Someone"} sent you a ${msg.kind === "image" ? "photo" : text === null ? "message" : `message: "${text}"`}`,
       time: new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       avatar: m?.other_user?.photos[0],
       rawTime: new Date(msg.created_at),

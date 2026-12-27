@@ -71,12 +71,25 @@ Status key: ✅ enforced and tested · 🟡 partly / not tested end to end · �
 | O6 | Native Google flow on a device / with real Google credentials | 🟡 not run | code type-checks; never executed against real Google or on Android/iOS |
 | R1 | Route inventory: a new route cannot be added without declaring `public / session / adult / eligible` | ✅ | `eligibility.test.js` table must match exactly |
 
+## 5c. End-to-end encrypted messages
+
+| # | Control | Status | Evidence |
+|---|---|---|---|
+| X1 | Messages, chat photos and like notes are locked on the device; the server stores only envelopes | ✅ | `mobile/lib/e2ee/`; `mobile/test/`; `integration.test.js` |
+| X2 | Plain text is refused once either person has a key, so encryption cannot be switched off quietly | ✅ | `refuseContent` in `encryptionKeys.js`; integration tests |
+| X3 | A message that is changed, or moved to another chat or sender, does not open | ✅ | `mobile/test/e2ee.test.mjs`. The order and time of messages are **not** protected |
+| X4 | A changed key stops the chat until the member accepts it; safety numbers can be compared | 🟡 checked by hand on the web; the safety number itself is tested | `mobile/test/e2ee.test.mjs` |
+| X5 | A reporter opens one message only and cannot invent its text | ✅ | `messageEnvelope.test.js`; integration tests |
+| X6 | Private keys are in secure storage on phones | 🟡 not run on a device | `mobile/lib/e2ee/vault.ts` |
+| X7 | Independent security review | ⛔ open 👤 | needed before advertising the feature |
+| X8 | App store encryption declaration (`ITSAppUsesNonExemptEncryption` in `mobile/app.json`) rechecked | ⛔ open 👤 | currently `false`, set before this feature |
+
 ## 6. Still open (tracked in `IMPLEMENTATION_TRACKER.md`)
 
 | Area | Open item | Task |
 |---|---|---|
 | Age assurance | A date of birth is self-declared; nothing checks it against identity. An adult-looking date is accepted | P1-12 doc, Phase 10 |
-| Safety | No blocking, reporting, unmatch, moderation, audit log; no admin tool calls `setAccountStatus` yet; suspended members have no appeal channel (they cannot sign in) | Phase 2 |
+| Safety | No blocking, reporting, unmatch, moderation, audit log; the staff dashboard suspends and bans (`backend/admin/accounts.js`), without a second code check; suspended members have no appeal channel (they cannot sign in) | Phase 2 |
 | Content | No content moderation of images (validation ≠ moderation); EXIF not stripped; profile images public by id; stories visible to all eligible members | Phase 7 |
 | Abuse | Rate limits are per IP only (plus per-IP registration, per-IP exchange) | P2-11 |
 | Privacy | No deletion, export, accurate final policy; policy text is **draft** and consent versions are the label `draft-1` | Phase 6 |
