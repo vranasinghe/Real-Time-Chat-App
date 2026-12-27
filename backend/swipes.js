@@ -91,6 +91,16 @@ router.post("/", authenticateToken, eligibility.requireEligible, async (req, res
       if (inserted.rows.length === 0) return { activeMatch: null }; // already matched
 
       const match = inserted.rows[0];
+      // The fictional Ivy showcase shares her sample album only with a mutual match.
+      await q(
+        `INSERT INTO private_photo_shares (match_id, owner_id)
+         SELECT $1, p.id FROM profiles p
+         WHERE p.id = $2 AND p.is_demo AND p.demo_room_id IS NOT NULL
+           AND p.id = 'demo-' || p.demo_room_id::text || '-showcase-ivy'
+           AND EXISTS (SELECT 1 FROM private_photos f WHERE f.owner_id = p.id AND f.deleted_at IS NULL)
+         ON CONFLICT DO NOTHING`,
+        [match.id, swipee_id]
+      );
       const other = await q("SELECT id, name, photos, birthdate, bio, is_online, " + publicKeysSql("p.id") + " AS public_keys FROM profiles p WHERE id = $1", [swipee_id]);
 
       // Opening messages from the swipe notes, the older note first

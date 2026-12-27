@@ -114,7 +114,7 @@
   },
   {
     "key": "ivy",
-    "photo_files": ["ivy.png", "ivy-boardwalk.png", "ivy-tennis.png"],
+    "photo_files": ["ivy.png", "ivy-boardwalk.png", "ivy-tennis.png", "ivy-beach.png", "ivy-beach-dark.png"],
     "name": "Ivy Morgan",
     "birthdate": "2000-09-22",
     "gender": "female",

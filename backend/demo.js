@@ -1,5 +1,7 @@
 const express = require("express");
 const { randomBytes, randomUUID, createHash } = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
 const rateLimit = require("express-rate-limit");
 const db = require("./db");
 const config = require("./config");
@@ -110,6 +112,12 @@ async function createRoom(q, role) {
     WHERE profile.demo_room_id = $1 AND profile.id <> peer.id`, [id, participants]);
   await q("INSERT INTO matches (id, user_a, user_b, expires_at) VALUES ($1, $2, $3, $4)",
     [matchId(id), ...participants, room.expires_at]);
+  const ivyId = partner === "ivy" ? personaId(id, "ivy") : `demo-${id}-showcase-ivy`;
+  const ivyPhoto = fs.readFileSync(path.join(__dirname, "public", "profiles", "ivy-tennis.png"));
+  await q(
+    "INSERT INTO private_photos (id, owner_id, content_type, data, bytes) VALUES ($1, $2, 'image/png', $3, $4)",
+    [randomUUID(), ivyId, ivyPhoto, ivyPhoto.length]
+  );
   return { room, user: await loadPersona(q, id, role) };
 }
 

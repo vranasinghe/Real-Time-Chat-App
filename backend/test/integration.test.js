@@ -2072,12 +2072,17 @@ test("Ivy is a demo account: she chats with Alex and shares private photos only 
   assert.equal((await ivy.client.call("POST", `/api/matches/${ivy.room.matchId}/messages`, { body: "Hi Alex" })).status, 201);
 
   const album = `${PRIVATE}/matches/${ivy.room.matchId}`;
+  const initialAlbum = await ivy.client.call("GET", PRIVATE);
+  assert.equal(initialAlbum.status, 200);
+  assert.equal(initialAlbum.data.photos.length, 1, "Ivy's tennis photo starts in her private album");
+  const tennisPhoto = initialAlbum.data.photos[0];
+  assert.equal(await photoStatus(alex, tennisPhoto.url), 404, "the tennis photo is private until Ivy shares it");
   const photo = await uploadPrivate(ivy.client);
   assert.equal(photo.status, 201, JSON.stringify(photo.data));
   assert.equal(await photoStatus(alex, photo.data.url), 404, "a demo match alone reveals nothing");
   assert.equal((await ivy.client.call("PUT", `${album}/share`)).status, 200);
   assert.equal(await photoStatus(alex, photo.data.url), 200);
-  assert.deepEqual((await alex.call("GET", album)).data.photos.map(p => p.id), [photo.data.id]);
+  assert.deepEqual((await alex.call("GET", album)).data.photos.map(p => p.id), [tennisPhoto.id, photo.data.id]);
 
   const otherRoom = await createDemo("ivy");
   const member = await signUpNative("private-demo-outsider");

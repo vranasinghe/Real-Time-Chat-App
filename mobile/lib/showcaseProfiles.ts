@@ -35,6 +35,8 @@ const photos: Record<string, number[]> = {
     require("../assets/profiles/ivy.png"),
     require("../assets/profiles/ivy-boardwalk.png"),
     require("../assets/profiles/ivy-tennis.png"),
+    require("../assets/profiles/ivy-beach.png"),
+    require("../assets/profiles/ivy-beach-dark.png"),
   ],
   claire: [
     require("../assets/profiles/claire.png"),
