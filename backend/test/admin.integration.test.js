@@ -352,6 +352,36 @@ test("closing a report records who, what and why, once", async () => {
   assert.deepEqual([detail.outcome, detail.review_note, detail.reviewed_by], ["action_taken", "Warned", staff.email]);
 });
 
+// ---- the demo admin button (a local convenience, see config.js) -----------------------------------
+
+test("the demo admin button is off by default", async () => {
+  assert.deepEqual((await call("GET", "/demo")).data, { enabled: false });
+  const res = await call("POST", "/demo");
+  assert.deepEqual([res.status, res.cookie], [404, null]);
+  assert.equal((await db.query("SELECT 1 FROM admin_users WHERE email = 'demo-admin@example.test'")).rowCount, 0);
+});
+
+test("where it is on, the button opens a recorded admin session, and always the same account", async () => {
+  config.admin.demoLogin = true;
+  try {
+    assert.deepEqual((await call("GET", "/demo")).data, { enabled: true });
+    assert.equal((await call("POST", "/demo", { headers: {} })).status, 403, "only from the dashboard itself");
+    const opened = await Promise.all([call("POST", "/demo"), call("POST", "/demo")]);
+    for (const res of opened) {
+      assert.deepEqual([res.status, res.data], [200, { staff: { email: "demo-admin@example.test", role: "admin" } }]);
+      assert.equal((await call("GET", "/me", { cookie: res.cookie.split(";")[0] })).status, 200);
+    }
+    const accounts = (await db.query("SELECT id FROM admin_users WHERE email = 'demo-admin@example.test'")).rows;
+    assert.equal(accounts.length, 1);
+    assert.deepEqual((await audit(accounts[0].id)).map((e) => [e.action, e.note]), [["login", "demo button"], ["login", "demo button"]]);
+
+    await disableStaff("demo-admin@example.test");
+    assert.equal((await call("POST", "/demo")).status, 403, "a disabled account stays disabled");
+  } finally {
+    config.admin.demoLogin = false;
+  }
+});
+
 // ---- acting on the account ---------------------------------------------------------------------
 
 const act = (staff, r, action, body) => call("POST", `/reports/${r.id}/${action}`, { cookie: staff.cookie, body });

@@ -57,6 +57,9 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
 export const api = {
   me: () => call<{ staff: Staff }>("GET", "/me"),
   signIn: (email: string, password: string, code: string) => call<{ staff: Staff }>("POST", "/login", { email, password, code }),
+  // The demo admin button exists only on a developer's own computer (ADMIN_DEMO_LOGIN on the server).
+  demoEnabled: () => call<{ enabled: boolean }>("GET", "/demo").then((r) => r.enabled, () => false),
+  signInDemo: () => call<{ staff: Staff }>("POST", "/demo"),
   signOut: () => call<null>("POST", "/logout"),
   reports: (status: "open" | "closed", offset: number) =>
     call<{ reports: ReportRow[]; total: number }>("GET", `/reports?status=${status}&offset=${offset}`),

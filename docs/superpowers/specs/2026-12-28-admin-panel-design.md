@@ -33,6 +33,7 @@ User search, an audit log screen, appeals, statistics, password change, photo re
 - **Evidence:** a sealed encrypted message is labelled as unreadable; its ciphertext is not sent. Photo messages are named, not shown, because their body holds a decryption key. A reported private photo loads only when asked for. Each view writes its audit row first; if that fails, nothing is shown.
 - **Closing** writes the outcome and the audit row in one transaction. The screen warns when closing will permanently delete a photo its owner already removed.
 - **Staff accounts** are created only by `backend/scripts/admin-create.js`, run by the owner. It prints a generated password and the authenticator secret once.
+- **The demo admin button** (`ADMIN_DEMO_LOGIN=true`) signs in without credentials, for trying the dashboard on one computer. The server refuses to start with it in production, or with a database or dashboard address that is not local. An online demo would need its own made-up data, because an admin reads real reports.
 - **Dashboard:** `admin/`, a separate Vite and React site with its own Vercel project that proxies `/api/*` to the backend.
 
 ## Our calls

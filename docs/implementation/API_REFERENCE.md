@@ -139,6 +139,8 @@ Used only by the dashboard in `admin/`. Every path answers **404** until `ADMIN_
 | Method & path | Class | Notes |
 |---|---|---|
 | `POST /api/admin/login` `{ email, password, code }` | public | `{ staff: { email, role } }`. Any wrong value: the same **401 `invalid_credentials`**. A code works once. 10 failures / 15 min per e-mail and address, 50 tries / 15 min per address (`ADMIN_LOGIN_IP_LIMIT`) |
+| `GET /api/admin/demo` | public | `{ enabled }`: whether the dashboard shows the demo admin button |
+| `POST /api/admin/demo` | public | signs in as `demo-admin@example.test` (admin) with no password or code. **404** unless `ADMIN_DEMO_LOGIN=true`, which the server accepts only in development with a local database and dashboard, and only for a connection from the same computer |
 | `GET /api/admin/me` | staff | `{ staff }` |
 | `POST /api/admin/logout` | staff | 204 |
 | `GET /api/admin/reports?status=open\|closed&limit&offset` | staff | `{ reports, total }`. Open: `underage` first, then oldest. Demo reports are left out. `limit` 1 to 100, default 50 |

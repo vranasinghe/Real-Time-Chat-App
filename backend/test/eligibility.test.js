@@ -256,6 +256,8 @@ test("every route declares its protection (public / session / adult / eligible /
     "PATCH /api/onboarding/:step": "session",
     "POST /api/onboarding/complete": "session",
     "POST /api/admin/login": "public",
+    "GET /api/admin/demo": "public",
+    "POST /api/admin/demo": "public",
     "POST /api/admin/logout": "staff",
     "GET /api/admin/me": "staff",
     "GET /api/admin/reports": "staff",

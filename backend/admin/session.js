@@ -8,11 +8,12 @@ const config = require("../config");
 const logger = require("../logger");
 const { parseCookies } = require("../session");
 const { record } = require("./audit");
-const { cleanEmail } = require("./staff");
+const { cleanEmail, createStaff } = require("./staff");
 const { matchingStep, openSecret } = require("./totp");
 
 const COOKIE = "dateza_staff";
 const MAX_HOURS = 8;
+const DEMO_EMAIL = "demo-admin@example.test";
 const DUMMY_HASH = bcrypt.hashSync(crypto.randomBytes(16).toString("hex"), 12);
 const cookieOptions = { httpOnly: true, secure: config.isProduction, sameSite: "strict", path: "/api/admin" };
 const hashToken = (token) => crypto.createHash("sha256").update(token).digest("hex");
@@ -23,6 +24,13 @@ const fromDashboard = (req) => req.get("x-requested-with") === "dateza-admin" &&
 function requireDashboard(req, res, next) {
   if (req.method === "GET" || fromDashboard(req)) return next();
   res.status(403).json({ error: "Request blocked.", code: "csrf" });
+}
+
+async function openSession(q, found, note = null) {
+  const token = crypto.randomBytes(32).toString("base64url");
+  await q("INSERT INTO admin_sessions (token_hash, staff_id) VALUES ($1, $2)", [hashToken(token), found.id]);
+  await record(q, { staffId: found.id, action: "login", note });
+  return { token, staff: { email: found.email, role: found.role } };
 }
 
 /** Opens a session and returns { token, staff }, or null when anything about the credentials is wrong. */
@@ -41,13 +49,25 @@ async function signIn({ email, password, code } = {}) {
       [found.id, step]
     );
     if (!claimed.rowCount) return null;
-    const token = crypto.randomBytes(32).toString("base64url");
-    await q("INSERT INTO admin_sessions (token_hash, staff_id) VALUES ($1, $2)", [hashToken(token), found.id]);
-    await record(q, { staffId: found.id, action: "login" });
-    return { token, staff: { email: found.email, role: found.role } };
+    return openSession(q, found);
   });
   if (!opened) await record(db.query, { staffId: found.id, action: "login_failed" });
   return opened;
+}
+
+/** The connection itself, not a forwarded address, which anyone can write. */
+const fromThisComputer = (req) => ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress);
+
+/** Signs in as the demo admin without credentials, creating the account the first time. Only for config.admin.demoLogin. */
+async function signInDemo() {
+  const find = async () => (await db.query("SELECT * FROM admin_users WHERE email = $1", [DEMO_EMAIL])).rows[0];
+  let found = await find();
+  if (!found) {
+    // Two clicks at once: the second finds the account the first one made.
+    await createStaff({ email: DEMO_EMAIL, role: "admin" }).catch((err) => { if (!/already exists/.test(err.message)) throw err; });
+    found = await find();
+  }
+  return found.disabled_at ? null : db.withTransaction((q) => openSession(q, found, "demo button"));
 }
 
 async function requireStaff(req, res, next) {
@@ -88,4 +108,4 @@ async function signOut(req, res) {
 
 const setCookie = (res, token) => res.cookie(COOKIE, token, { ...cookieOptions, maxAge: MAX_HOURS * 60 * 60 * 1000 });
 
-module.exports = { requireAdmin, requireDashboard, requireStaff, setCookie, signIn, signOut };
+module.exports = { fromThisComputer, requireAdmin, requireDashboard, requireStaff, setCookie, signIn, signInDemo, signOut };

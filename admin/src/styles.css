@@ -38,6 +38,8 @@ textarea { resize: vertical; }
 .strip { border-radius: 0; }
 
 .sign-in { width: min(22rem, 100% - 2rem); margin: auto; padding: 2rem 0; display: grid; gap: 1.25rem; }
+summary { cursor: pointer; }
+details form { margin-top: 1rem; }
 form { display: grid; gap: 1rem; }
 label { display: grid; gap: 0.25rem; font-weight: 500; }
 
