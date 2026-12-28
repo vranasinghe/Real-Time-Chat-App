@@ -38,6 +38,7 @@ import { useChatBlock, useReadMessage } from "@/lib/e2ee/hooks";
 import { isVerified, useEncryption } from "@/lib/e2ee";
 import { MessagePhoto } from "@/components/MessagePhoto";
 import { ChatBlockNotice } from "@/components/EncryptionNotice";
+import { Icebreakers } from "@/components/Icebreakers";
 import { SafetyNumber } from "@/components/SafetyNumber";
 import { SafetyActions } from "@/components/SafetyActions";
 import { useMatchPhotos, usePrivatePhotosEnabled } from "@/lib/privatePhotos";
@@ -397,6 +398,9 @@ export default function ChatThreadScreen() {
         )}
 
         {/* Input Bar */}
+        {matchId && otherUser && !unavailable && !chatBlock && thread?.loaded && messagesList.length === 0 && (
+          <Icebreakers key={matchId} matchId={matchId} text={text} onPick={setText} />
+        )}
         {!unavailable && !!sendError && <Text accessibilityRole="alert" style={styles.sendError}>{sendError}</Text>}
         {!unavailable && otherUser && chatBlock && (
           <View style={styles.blockNotice}><ChatBlockNotice block={chatBlock} partner={otherUser} onCompare={() => setShowSafetyNumber(true)} /></View>
