@@ -1,10 +1,11 @@
 import React from "react";
-import { View, Pressable, StyleSheet } from "react-native";
+import { View, Text, Pressable, StyleSheet } from "react-native";
 import { Home, MessageSquare, Compass, Heart, User } from "lucide-react-native";
 
 interface CustomTabBarProps {
   currentTab: string;
   onTabPress: (tab: string) => void;
+  badges?: Partial<Record<string, number>>;
 }
 
 const TABS = [
@@ -15,18 +16,20 @@ const TABS = [
   { name: "profile", Icon: User },
 ];
 
-export function BottomTabBar({ currentTab, onTabPress }: CustomTabBarProps) {
+export function BottomTabBar({ currentTab, onTabPress, badges }: CustomTabBarProps) {
   return (
     <View style={styles.bar} accessibilityRole="tablist">
       {TABS.map((tab) => {
         const isActive = currentTab === tab.name;
+        const badgeCount = badges?.[tab.name] ?? 0;
+        const baseLabel = tab.name === "home" ? "Home" : tab.name[0].toUpperCase() + tab.name.slice(1);
         return (
           <Pressable
             key={tab.name}
             onPress={() => onTabPress(tab.name)}
             style={styles.tabBtn}
             accessibilityRole="tab"
-            accessibilityLabel={tab.name === "home" ? "Home" : tab.name[0].toUpperCase() + tab.name.slice(1)}
+            accessibilityLabel={badgeCount > 0 ? `${baseLabel}, ${badgeCount} unread` : baseLabel}
             accessibilityState={{ selected: isActive }}
           >
             <View
@@ -40,6 +43,11 @@ export function BottomTabBar({ currentTab, onTabPress }: CustomTabBarProps) {
                 color={isActive ? "#7C5CFF" : "#9A8FB8"}
                 strokeWidth={isActive ? 2.2 : 1.8}
               />
+              {badgeCount > 0 && (
+                <View style={styles.badge}>
+                  <Text style={styles.badgeText}>{badgeCount > 9 ? "9+" : badgeCount}</Text>
+                </View>
+              )}
             </View>
           </Pressable>
         );
@@ -76,6 +84,7 @@ const styles = StyleSheet.create({
     height: "100%",
   },
   iconWrap: {
+    position: "relative",
     width: 44,
     height: 44,
     borderRadius: 22,
@@ -84,5 +93,25 @@ const styles = StyleSheet.create({
   },
   iconWrapActive: {
     backgroundColor: "rgba(124,92,255,0.15)",
+  },
+  badge: {
+    position: "absolute",
+    top: 4,
+    right: 3,
+    minWidth: 17,
+    height: 17,
+    paddingHorizontal: 4,
+    borderRadius: 9,
+    backgroundColor: "#FF2E6E",
+    borderWidth: 1.5,
+    borderColor: "#1B1035",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  badgeText: {
+    color: "#FFFFFF",
+    fontSize: 10,
+    fontWeight: "700",
+    lineHeight: 12,
   },
 });

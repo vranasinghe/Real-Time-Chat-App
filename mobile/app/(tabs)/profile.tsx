@@ -104,7 +104,7 @@ export default function MyProfileScreen() {
           {renderMenuItem(User, "Edit Profile", () => router.push("/profile/edit-profile"))}
           {renderMenuItem(Key, "Change Password", () => router.push("/profile/change-password"))}
           {!isDemo && renderMenuItem(Lock, "Message security", () => router.push("/profile/message-security"))}
-          {renderMenuItem(Bell, "Notification settings")}
+          {renderMenuItem(Bell, "Notification settings", () => router.push("/profile/notifications"))}
           {renderMenuItem(Globe, "Language")}
           {renderMenuItem(HelpCircle, "Help Center", () => router.push("/profile/help-center"))}
           {renderMenuItem(FileText, "Privacy Policy", () => router.push("/profile/privacy-policy"))}

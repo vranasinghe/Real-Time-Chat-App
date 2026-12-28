@@ -1,8 +1,16 @@
 import React from "react";
 import { Tabs, router } from "expo-router";
 import { BottomTabBar } from "@/components/BottomTabBar";
+import { useAppStore } from "@/lib/store";
 
 export default function TabsLayout() {
+  const matches = useAppStore((s) => s.matches);
+  const likesYou = useAppStore((s) => s.likesYou);
+
+  const unreadMessages = matches.reduce((sum, m) => sum + (m.unread_count ?? 0), 0);
+  const matchedIds = new Set(matches.map((m) => m.other_user?.id).filter(Boolean));
+  const pendingLikes = likesYou.filter((p) => !matchedIds.has(p.id)).length;
+
   return (
     <Tabs
       screenOptions={{
@@ -23,7 +31,13 @@ export default function TabsLayout() {
           }
         };
 
-        return <BottomTabBar currentTab={currentTab} onTabPress={handleTabPress} />;
+        return (
+          <BottomTabBar
+            currentTab={currentTab}
+            onTabPress={handleTabPress}
+            badges={{ chat: unreadMessages, likes: pendingLikes }}
+          />
+        );
       }}
     >
       <Tabs.Screen name="index" />
