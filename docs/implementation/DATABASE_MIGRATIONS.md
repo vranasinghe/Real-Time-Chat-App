@@ -64,7 +64,11 @@ Creates `encryption_keys` (every public key a member has had; the newest is curr
 
 Creates `admin_users`, `admin_sessions` and `audit_events`, and adds `reviewed_by`, `outcome` and `review_note` to `user_reports`. A trigger refuses `UPDATE` and `DELETE` on `audit_events`. It does not cover `TRUNCATE`: the guard in §4 refuses any file containing that word on a hosted database. Reports closed before this migration have no outcome.
 
-### 3.6 Tested on
+### 3.6 Migration 021 — what a restricted member is told (additive)
+
+Adds `profiles.status_reason`: one of six fixed reasons (CHECK), or `NULL`. Existing rows stay `NULL`, so a member suspended before this migration sees the end date but no reason. `accountStatus.changeStatus` sets it with the status and clears it when the member is reinstated.
+
+### 3.7 Tested on
 
 `backend/test/integration.test.js` applies every migration to an isolated local PostgreSQL (throwaway cluster), checks each is recorded once and in order, that a failing file rolls back and is not recorded, that destructive files are refused on non-local/production targets, and uses scratch databases for those cases. Phase 1 tests also create members shaped like **pre-Phase-1 accounts** (invented values, no verification, existing match and messages) and prove nothing is lost.
 Not done: applying 006/007 to a copy of the real production data (no access); a lock-time review on a large table (the new columns use constant defaults).

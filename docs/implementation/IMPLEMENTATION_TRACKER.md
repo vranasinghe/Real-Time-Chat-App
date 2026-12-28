@@ -98,7 +98,7 @@ Format: `ID · task · defect(s) · size · status`.
 - [ ] **P2-06** Reports API (validation, evidence snapshot, dedupe, limits) · D-04 · M · NOT STARTED
 - [ ] **P2-07** Unmatch `DELETE /api/matches/:id` · D-04, D-13 · M · NOT STARTED
 - [~] **P2-08** Separate staff credentials, roles, TOTP MFA with step-up (Q4), admin API; owner-run enrolment CLI · D-04 · L · **PARTIAL**: staff accounts, TOTP sign-in, reports API and CLI done (`2026-12-28-admin-panel-design.md`); ban and reinstate are admin-only; step-up and recovery codes not started
-- [~] **P2-09** Moderation actions, append-only audit log, appeals via a scoped appeal token · D-04, D-45 · L · **PARTIAL**: suspend, ban, reinstate and the audit log done; warnings, content removal and appeals not started
+- [~] **P2-09** Moderation actions, append-only audit log, appeals via a scoped appeal token · D-04, D-45 · L · **PARTIAL**: suspend, ban, reinstate, the audit log and the notice to the member done; warnings, content removal and appeals not started
 - [~] **P2-10** Admin SPA · D-04 · L · **PARTIAL**: sign-in, reports inbox and account actions done
 - [ ] **P2-11** Triage rules + per-account rate limits · D-21 · M · NOT STARTED
 - [ ] **P2-12** Mobile block/report/unmatch UI, blocked-users and suspended screens · D-04 · M · NOT STARTED

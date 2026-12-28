@@ -16,13 +16,13 @@ const STATUSES = ["active", "suspended", "banned", "pending_deletion", "deleted"
  * Changes the status with the caller's query function, so it can share a transaction. The caller must call
  * disconnectUser after the commit; setAccountStatus does both.
  */
-async function changeStatus(query, userId, status, suspendedUntil = null) {
+async function changeStatus(query, userId, status, { suspendedUntil = null, reason = null } = {}) {
   if (!STATUSES.includes(status)) throw new Error("unknown account status: " + status);
   const result = await query(
     `UPDATE profiles
-     SET status = $2, suspended_until = $3, status_changed_at = NOW(), token_version = token_version + 1
+     SET status = $2, suspended_until = $3, status_reason = $4, status_changed_at = NOW(), token_version = token_version + 1
      WHERE id = $1 RETURNING id, status, suspended_until`,
-    [userId, status, status === "suspended" ? suspendedUntil : null]
+    [userId, status, status === "suspended" ? suspendedUntil : null, reason]
   );
   if (!result.rows[0]) throw new Error("no such account");
   return result.rows[0];
@@ -32,10 +32,11 @@ async function changeStatus(query, userId, status, suspendedUntil = null) {
  * @param {import("socket.io").Server | null} io  used to close live sockets (may be null in scripts)
  * @param {string} userId
  * @param {string} status one of STATUSES
- * @param {{ suspendedUntil?: Date | string | null }} [options]
+ * @param {{ suspendedUntil?: Date | string | null, reason?: string | null }} [options]  reason: what the member is
+ *   told, a key of eligibility.STATUS_REASONS
  */
-async function setAccountStatus(io, userId, status, { suspendedUntil = null } = {}) {
-  const changed = await changeStatus(db.query, userId, status, suspendedUntil);
+async function setAccountStatus(io, userId, status, options) {
+  const changed = await changeStatus(db.query, userId, status, options);
   if (status !== "active") disconnectUser(io, userId);
   return changed;
 }

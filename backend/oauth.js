@@ -223,14 +223,14 @@ async function googleIdentity(req, tx) {
   return { email: String(info.email).trim().toLowerCase(), name: String(info.name || info.given_name || "Google user").trim().slice(0, 100) || "Google user" };
 }
 
-// Finds or creates the member for a Google-verified e-mail. Returns { user } or { blocked }.
+// Finds or creates the member for a Google-verified e-mail. A member who may not sign in is returned as they
+// are: the exchange refuses them, so the reason goes to the app that asked and never into a URL.
 async function memberForGoogle(identity) {
   return db.withTransaction(async (q) => {
     const found = await q("SELECT * FROM profiles WHERE email = $1 FOR UPDATE", [identity.email]);
     if (found.rows[0]) {
       let user = found.rows[0];
-      const blocked = eligibility.statusProblem(user);
-      if (blocked) return { blocked };
+      if (eligibility.statusProblem(user)) return user;
       if (!user.email_verified_at) {
         // Google proves the real owner of this address. Whoever pre-registered it without proof is cut off.
         const randomPassword = await hashPassword(crypto.randomBytes(24).toString("hex"));
@@ -242,7 +242,7 @@ async function memberForGoogle(identity) {
           )
         ).rows[0];
       }
-      return { user };
+      return user;
     }
     const id = "usr_" + crypto.randomUUID();
     const randomPassword = await hashPassword(crypto.randomBytes(24).toString("hex")); // unusable; sign-in is via Google
@@ -251,7 +251,7 @@ async function memberForGoogle(identity) {
        VALUES ($1, $2, $3, $4, false, NOW()) RETURNING *`,
       [id, identity.email, randomPassword, identity.name]
     );
-    return { user: created.rows[0] };
+    return created.rows[0];
   });
 }
 
@@ -281,14 +281,13 @@ router.get("/google/callback", async (req, res) => {
 
   try {
     const identity = await googleIdentity(req, tx);
-    const outcome = await memberForGoogle(identity);
-    if (outcome.blocked) return backToApp(res, tx.redirect_uri, { error: outcome.blocked });
+    const user = await memberForGoogle(identity);
 
     const code = randomToken(32);
     await db.query(
       `INSERT INTO oauth_exchange_codes (id, code_hash, user_id, platform, client_challenge, expires_at)
        VALUES ($1, $2, $3, $4, $5, NOW() + make_interval(secs => $6))`,
-      [crypto.randomUUID(), sha256Hex(code), outcome.user.id, tx.platform, tx.client_challenge, EXCHANGE_TTL_SECONDS]
+      [crypto.randomUUID(), sha256Hex(code), user.id, tx.platform, tx.client_challenge, EXCHANGE_TTL_SECONDS]
     );
     // ONLY the one-time code goes back: never a session token or the member record.
     return backToApp(res, tx.redirect_uri, { code });
@@ -336,8 +335,8 @@ router.post("/oauth/exchange", exchangeLimiter, async (req, res) => {
 
     const user = (await db.query("SELECT * FROM profiles WHERE id = $1", [row.user_id])).rows[0];
     if (!user) return invalid();
-    const blocked = eligibility.statusProblem(user);
-    if (blocked) return res.status(403).json({ error: eligibility.REASON_MESSAGES[blocked], code: blocked });
+    const refused = eligibility.refusal(user);
+    if (refused) return res.status(403).json(refused);
     return session.sendSession(req, res, user);
   } catch (err) {
     logger.error("oauth exchange failed", err);

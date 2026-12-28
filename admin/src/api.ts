@@ -63,8 +63,8 @@ export const api = {
   report: (id: string) => call<Report>("GET", `/reports/${encodeURIComponent(id)}`),
   resolve: (id: string, outcome: Outcome, note: string) =>
     call<{ ok: true }>("POST", `/reports/${encodeURIComponent(id)}/resolve`, { outcome, note }),
-  // days: how long a suspension lasts; null means until an admin lifts it
-  act: (id: string, action: AccountAction, note: string, days?: number | null) =>
-    call<{ ok: true }>("POST", `/reports/${encodeURIComponent(id)}/${action}`, { note, days }),
+  // reason: what the member is told, a key of REASONS. days: how long a suspension lasts; null means until an admin lifts it
+  act: (id: string, action: AccountAction, body: { note: string; reason?: string; days?: number | null }) =>
+    call<{ ok: true }>("POST", `/reports/${encodeURIComponent(id)}/${action}`, body),
   photoUrl: (id: string) => `/api/admin/reports/${encodeURIComponent(id)}/photo`,
 };

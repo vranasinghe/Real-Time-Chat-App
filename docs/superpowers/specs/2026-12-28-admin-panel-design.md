@@ -48,7 +48,9 @@ Approved on 2026-12-28, after part 1.
 - **Always through a report.** Staff act on the member a report names, so the record always says why, and demo accounts cannot be reached. Rejected: actions on any member id, which needs a member search first.
 - **Moderators** suspend for 1, 7 or 30 days, or until an admin lifts it. **Admins** can also ban and reinstate.
 - **A suspension applies only to an active account.** Otherwise a moderator could shorten a colleague's suspension or turn a ban into a suspension.
-- **A reason is required** and stays with staff. The report shows every earlier action on the same member.
+- **A note is required** and stays with staff. The report shows every earlier action on the same member.
 - **One transaction** holds the status change and its audit row. Connections close after the commit.
 - **Acting does not close the report.** A report of someone under 18 must stay open to keep its evidence.
+- **The member is told a reason and the end date** (added after part 2). Staff choose the reason from six fixed ones. Rejected: showing the note, because it can name the person who reported them. E-mail waits until Resend is verified.
+- **The app shows it on the sign-in screen**, at once when the app is open. Google sign-in returns the reason from the code exchange, not in the redirect URL, which browsers keep in their history.
 - **No second code check before a ban.** The Phase 2 plan asks for one; it is still to do.

@@ -68,7 +68,7 @@
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
     "export:web": "expo export --platform web",
-    "test": "node --test test/e2ee.test.mjs test/e2ee-account.test.mjs"
+    "test": "node --test test/e2ee.test.mjs test/e2ee-account.test.mjs test/accountNotice.test.mjs"
   },
   "private": true,
   "engines": {

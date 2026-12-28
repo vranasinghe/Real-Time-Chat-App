@@ -86,15 +86,18 @@ router.post("/reports/:id/resolve", requireStaff, handle("closing a report", asy
 }));
 
 const accountAction = (action) => handle(action, async (req, res) => {
-  const { note, days } = req.body ?? {};
+  const { note, reason, days } = req.body ?? {};
   if (typeof note !== "string" || !note.trim() || note.trim().length > 1000) {
-    return res.status(400).json({ error: "Give a reason of up to 1,000 characters." });
+    return res.status(400).json({ error: "Write a note of up to 1,000 characters." });
+  }
+  if (action !== "reinstate" && !accounts.REASONS.includes(reason)) {
+    return res.status(400).json({ error: "Choose the reason the member is told." });
   }
   if (action === "suspend" && !accounts.SUSPENSION_DAYS.includes(days)) {
     return res.status(400).json({ error: "Choose how long the suspension lasts." });
   }
   const result = await accounts.act(req.app.get("socketio"), req.params.id, req.staff, action, {
-    note: note.trim(), days: action === "suspend" ? days : null,
+    note: note.trim(), reason: action === "reinstate" ? null : reason, days: action === "suspend" ? days : null,
   });
   if (result === "missing") return notFound(res);
   if (result === "conflict") {

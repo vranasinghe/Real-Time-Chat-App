@@ -121,6 +121,8 @@ interface AppState {
   resetLiveDemo: () => Promise<LiveDemoRoom>;
   expireLiveDemo: () => Promise<void>;
   demoEnded: boolean;
+  /** Why the server ended this session (suspended, banned or closed account), until the sign-in screen shows it. */
+  accountNotice: string | null;
   uploadPhoto: (asset: { uri: string; base64?: string | null }) => Promise<string>;
   completeSetup: (profileData: Partial<Profile>) => Promise<void>;
   signOut: () => Promise<void>;
@@ -171,9 +173,6 @@ async function makePkce() {
 
 const GOOGLE_ERRORS: Record<string, string> = {
   access_denied: "Google sign-in was cancelled.",
-  account_suspended: "This account is suspended.",
-  account_banned: "This account has been closed for breaking the community rules.",
-  account_closed: "This account is closed.",
   sign_in_failed: "Google sign-in failed. Make sure your Google address is verified and try again.",
 };
 
@@ -338,6 +337,7 @@ export const useAppStore = create<AppState>()(
       isDemo: false,
       isInitialized: false,
       demoEnded: false,
+      accountNotice: null,
       socketConnected: false,
       profiles: [],
       demoDiscoveryFilters: null,
@@ -1136,7 +1136,9 @@ export const useAppStore = create<AppState>()(
 
           conn.on("disconnect", reason => {
             set({ socketConnected: false });
-            if (reason === "io server disconnect") void get().expireLiveDemo();
+            if (reason !== "io server disconnect") return;
+            if (get().user?.is_demo) void get().expireLiveDemo();
+            else void verifySession(); // a suspended member is signed out and told why now, not at their next tap
           });
           conn.on("demo_ended", () => { void get().expireLiveDemo(); });
           conn.on("connection_removed", ({ match_id }: { match_id: string | null }) => {
@@ -1288,7 +1290,9 @@ configureApi({
   // (e.g. a chat screen opened by reloading the page) still carry this tab's demo session.
   getToken: () => useAppStore.getState().token ?? peekTabToken(),
   // The server rejected our session (expired / revoked): drop it and show the sign-in flow
-  onUnauthorized: () => {
+  onUnauthorized: (notice) => {
+    // Kept when a later request of the same ended session is refused without a reason (its cookie is gone).
+    if (notice) useAppStore.setState({ accountNotice: notice });
     const state = useAppStore.getState();
     if (state.user?.is_demo) void state.expireLiveDemo();
     else if (isLiveSession(state)) void clearSessionLocal();

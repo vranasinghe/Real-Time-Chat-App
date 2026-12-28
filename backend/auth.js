@@ -155,10 +155,8 @@ router.post("/login", loginLimiter, async (req, res) => {
 
     // Only after the password is right do we say why an account cannot sign in. Suspended, banned and
     // deleted accounts get no session at all.
-    const blocked = eligibility.statusProblem(user);
-    if (blocked) {
-      return res.status(403).json({ error: eligibility.REASON_MESSAGES[blocked], code: blocked });
-    }
+    const refused = eligibility.refusal(user);
+    if (refused) return res.status(403).json(refused);
 
     // Online presence is tracked by live socket connections (see index.js), not by login.
 

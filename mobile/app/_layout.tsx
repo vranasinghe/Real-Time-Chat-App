@@ -45,6 +45,7 @@ export default function RootLayout() {
   const profileSetupComplete = useAppStore((state) => state.profileSetupComplete);
   const isDemo = useAppStore((state) => state.isDemo);
   const demoEnded = useAppStore(state => state.demoEnded);
+  const accountNotice = useAppStore(state => state.accountNotice);
   const demoExpiry = useAppStore(state => state.user?.demo_expires_at);
   const expireLiveDemo = useAppStore(state => state.expireLiveDemo);
   const segments = useSegments();
@@ -115,8 +116,10 @@ export default function RootLayout() {
       return;
     }
     const publicRoots = ["", "index", "onboarding", "auth", "live-demo", "demo", "auth-callback", "+not-found"];
-    if (!publicRoots.includes(first)) router.replace(demoEnded ? "/live-demo" : "/");
-  }, [navState?.key, isInitialized, session, demoEnded, segments, router]);
+    // Not "/": the home tab has that address too, so a member whose session ended there would stay on it.
+    // The sign-in screen also says why an account was refused.
+    if (!publicRoots.includes(first) || accountNotice) router.replace(demoEnded ? "/live-demo" : "/auth/sign-in");
+  }, [navState?.key, isInitialized, session, demoEnded, accountNotice, segments, router]);
 
   // A signed-in member the SERVER does not yet consider eligible (profile not finished, e-mail not
   // verified, ...) only sees profile setup, e-mail verification and the policy pages. This is a courtesy:

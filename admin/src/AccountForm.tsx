@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { api, ApiError, type AccountAction, type Report, type Staff } from "./api";
-import { ACCOUNT_EVENTS, when } from "./words";
+import { ACCOUNT_EVENTS, REASONS, when } from "./words";
 
 type Choice = { label: string; button: string; action: AccountAction; days?: number | null; danger?: boolean };
 
@@ -41,7 +41,10 @@ export function AccountForm({ report, role, onSignedOut, onDone }: Props) {
     setBusy(true);
     setError("");
     try {
-      await api.act(report.id, chosen.action, String(new FormData(event.currentTarget).get("reason")), chosen.days);
+      const form = new FormData(event.currentTarget);
+      await api.act(report.id, chosen.action, {
+        note: String(form.get("note")), reason: form.get("reason")?.toString(), days: chosen.days,
+      });
       onDone();
     } catch (err) {
       const { status, message } = err as ApiError;
@@ -76,9 +79,20 @@ export function AccountForm({ report, role, onSignedOut, onDone }: Props) {
           </fieldset>
           {chosen && (
             <>
-              <label>Reason (staff only)<textarea name="reason" rows={2} maxLength={1000} required /></label>
               {chosen.action !== "reinstate" && (
-                <p className="muted">The member is signed out everywhere at once, and nobody can find or message them. Chats they already had stay visible to the other person. They are not told why.</p>
+                <label>Reason the member is told
+                  <select name="reason" required defaultValue="">
+                    <option value="" disabled>Choose a reason</option>
+                    {Object.entries(REASONS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </label>
+              )}
+              <label>Note (staff only)<textarea name="note" rows={2} maxLength={1000} required /></label>
+              {chosen.action !== "reinstate" && (
+                <p className="muted">
+                  The member is signed out everywhere at once, and nobody can find or message them. Chats they already had stay visible to the other person.
+                  {" "}{chosen.action === "suspend" ? "The member is told the reason and how long it lasts" : "The member is told the reason"}, but never your note or who reported them.
+                </p>
               )}
               {error && <p className="error" role="alert">{error}</p>}
               <button className={chosen.danger ? "primary danger" : "primary"} disabled={busy}>{busy ? "Saving…" : chosen.button}</button>
