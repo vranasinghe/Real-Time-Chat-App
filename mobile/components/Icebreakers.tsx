@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import { Sparkles } from "lucide-react-native";
+import { openersVisible } from "@/lib/aiDrafts";
 import { suggestOpeners, useAiEnabled } from "@/lib/aiWriting";
 
 /**
@@ -10,6 +11,7 @@ import { suggestOpeners, useAiEnabled } from "@/lib/aiWriting";
 export function Icebreakers({ matchId, text, onPick }: { matchId: string; text: string; onPick: (text: string) => void }) {
   const enabled = useAiEnabled();
   const [openers, setOpeners] = useState<string[]>([]);
+  const [picked, setPicked] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const mounted = useRef(true);
@@ -17,7 +19,7 @@ export function Icebreakers({ matchId, text, onPick }: { matchId: string; text: 
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  if (!enabled || (text.trim() && !openers.includes(text))) return null;
+  if (!enabled || !openersVisible(text, picked)) return null;
 
   const suggest = async () => {
     setLoading(true);
@@ -35,7 +37,7 @@ export function Icebreakers({ matchId, text, onPick }: { matchId: string; text: 
   return (
     <View style={styles.wrap}>
       {openers.map(opener => (
-        <Pressable key={opener} onPress={() => onPick(opener)} accessibilityRole="button" accessibilityHint="Puts this in the message box"
+        <Pressable key={opener} onPress={() => { setPicked(opener); onPick(opener); }} accessibilityRole="button" accessibilityHint="Puts this in the message box"
           style={({ pressed }) => [styles.opener, opener === text && styles.chosen, pressed && styles.pressed]}>
           <Text style={styles.openerText}>{opener}</Text>
         </Pressable>

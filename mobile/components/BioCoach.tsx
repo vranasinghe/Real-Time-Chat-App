@@ -3,6 +3,7 @@ import { Pressable, Text, View } from "react-native";
 import { Sparkles } from "lucide-react-native";
 import { GhostButton } from "@/components/PrimaryButton";
 import { TextField } from "@/components/TextField";
+import { keepOwnText, type BioOption } from "@/lib/aiDrafts";
 import { suggestBios, useAiEnabled } from "@/lib/aiWriting";
 
 const QUESTIONS = ["What do you do on a day off?", "What would a friend say about you?"];
@@ -13,7 +14,7 @@ export function BioCoach({ bio, onPick }: { bio: string; onPick: (text: string) 
   const enabled = useAiEnabled();
   const [open, setOpen] = useState(false);
   const [answers, setAnswers] = useState(["", ""]);
-  const [options, setOptions] = useState<{ label: string; text: string }[]>([]);
+  const [options, setOptions] = useState<BioOption[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   if (!enabled) return null;
@@ -21,18 +22,20 @@ export function BioCoach({ bio, onPick }: { bio: string; onPick: (text: string) 
   const write = async () => {
     setLoading(true);
     setError("");
-    const own = bio.trim();
     try {
-      const drafts = (await suggestBios(answers, own)).map(({ style, text }) => ({ label: LABELS[style], text }));
-      // Their own text stays on the list, so trying a draft never loses it.
-      const isDraft = options.some(o => o.text === own && o.label !== "Yours");
-      const yours = isDraft ? options.filter(o => o.label === "Yours") : own ? [{ label: "Yours", text: own }] : [];
-      setOptions([...drafts, ...yours]);
+      const drafts = (await suggestBios(answers, bio.trim())).map(({ style, text }) => ({ label: LABELS[style], text }));
+      setOptions([...drafts, ...keepOwnText(options, bio).filter(o => o.label === "Yours")]);
     } catch (e) {
       setError(e instanceof Error ? e.message : "We could not write suggestions right now. Please try again.");
     } finally {
       setLoading(false);
     }
+  };
+
+  // Their own text goes on the list first, so trying a draft never loses it.
+  const pick = (text: string) => {
+    setOptions(keepOwnText(options, bio));
+    onPick(text);
   };
 
   if (!open) {
@@ -58,10 +61,10 @@ export function BioCoach({ bio, onPick }: { bio: string; onPick: (text: string) 
       {options.length > 0 && (
         <View accessibilityRole="radiogroup" accessibilityLabel="Bio suggestions" className="mt-4">
           <Text className="text-text-secondary font-sans text-[13px] mb-2">Pick one, then change it in the bio box.</Text>
-          {options.map(({ label, text }) => {
+          {options.map(({ label, text }, i) => {
             const chosen = text === bio.trim();
             return (
-              <Pressable key={label} onPress={() => onPick(text)} accessibilityRole="radio" aria-checked={chosen}
+              <Pressable key={i} onPress={() => pick(text)} accessibilityRole="radio" aria-checked={chosen}
                 className={`rounded-2xl border px-4 py-3 mb-2 bg-bg-surface active:opacity-80 ${chosen ? "border-primary" : "border-white/10"}`}>
                 <Text className="text-[#A996FF] font-sansMedium text-[13px] mb-1">{label}</Text>
                 <Text className="text-white font-sans text-[15px] leading-[22px]">{text}</Text>

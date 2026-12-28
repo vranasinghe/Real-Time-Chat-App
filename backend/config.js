@@ -58,6 +58,9 @@ if (adminTotpKey && !adminOrigin) errors.push("ADMIN_ORIGIN is required when ADM
 if (adminTotpKey && adminTotpKey.length < 32) errors.push("ADMIN_TOTP_KEY must be at least 32 characters");
 if (isProduction && adminOrigin && !adminOrigin.startsWith("https://")) errors.push("ADMIN_ORIGIN must start with https:// in production");
 
+// 0 is a real limit (no requests), so it must not fall back to the default.
+const limit = (value, fallback) => (/^\d+$/.test(value ?? "") ? Number(value) : fallback);
+
 const config = {
   isProduction,
   requireEmailVerification,
@@ -85,8 +88,8 @@ const config = {
     enabled: !!env.ANTHROPIC_API_KEY,
     apiKey: env.ANTHROPIC_API_KEY || "",
     model: env.AI_MODEL || "claude-opus-5-6",
-    memberDailyLimit: parseInt(env.AI_MEMBER_DAILY_LIMIT, 10) || 10,
-    dailyLimit: parseInt(env.AI_DAILY_LIMIT, 10) || 500,
+    memberDailyLimit: limit(env.AI_MEMBER_DAILY_LIMIT, 10),
+    dailyLimit: limit(env.AI_DAILY_LIMIT, 500),
   },
   logLevel: env.LOG_LEVEL || "info",
 };

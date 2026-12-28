@@ -74,8 +74,26 @@ for (const openers of [["a", "b"], ["a", "b", "see www.x.com"], ["a", "b", "http
     await assert.rejects(writing.openers({ mine: [], theirs: [], languages: [] }), failed);
   });
 }
+test("openers and bios refuse links, handles and phone numbers of any kind", async () => {
+  for (const bad of ["bit.ly/abc", "evil.shop", "evil.ru/x", "discord.gg/x", "youtu.be/x", "BIT.LY/abc", "Evil.Shop/x", "a@b.de", "@sam_lk", "call +94 77 123 4567", "0771234567"]) {
+    provider.generate = async () => ({ openers: ["a", "b", `see ${bad} ok?`], short: "S", funny: "F", sincere: `see ${bad}` });
+    await assert.rejects(writing.openers({ mine: [], theirs: [], languages: [] }), failed, bad);
+    await assert.rejects(writing.bios({ answers: ["a", ""], bio: "", interests: [] }), failed, bad);
+  }
+});
 test("ordinary punctuation is not mistaken for a link", async () => {
-  const openers = ["Tea... or coffee?", "Ella.Which trail did you like?", "තේ ද කෝපි ද?"];
+  const openers = ["Tea... or coffee?", "Ella.Which trail did you like?", "තේ ද කෝපි ද? Node.js at 8.30 a.m., 2024-2025, 3.5km?"];
   provider.generate = async () => ({ openers });
   assert.deepEqual(await writing.openers({ mine: [], theirs: [], languages: [] }), openers);
+});
+
+// ---- limits ------------------------------------------------------------------------------------
+
+test("a limit of 0 means no requests, not the default", () => {
+  const read = (value) => require("node:child_process").execFileSync(process.execPath,
+    ["-e", "const { ai } = require('./config'); process.stdout.write(`${ai.memberDailyLimit} ${ai.dailyLimit}`)"],
+    { cwd: require("node:path").join(__dirname, ".."), env: { ...process.env, AI_MEMBER_DAILY_LIMIT: value, AI_DAILY_LIMIT: value } }).toString().split("\n").at(-1);
+  assert.equal(read("0"), "0 0");
+  assert.equal(read(""), "10 500");
+  assert.equal(read("abc"), "10 500");
 });
