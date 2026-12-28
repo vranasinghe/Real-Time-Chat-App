@@ -40,7 +40,7 @@ Describes what exists in the repository today, verified by reading the code. Pla
 | `onboarding.js` | **Phase 1.** Server-driven onboarding: `GET/PATCH /api/onboarding`, `POST /complete` |
 | `oauth.js` | **Phase 1.** Google sign-in: exact redirect allow-list, random one-time state, PKCE, one-time code exchange |
 | `accountStatus.js` | **Phase 1.** The one place account status changes; ends sessions and closes sockets |
-| `policies.js` | **Phase 1.** Policy version labels (`draft-1`) |
+| `policies.js` | **Phase 1.** Policy version labels (drafts) |
 | `demo.js` | Flag-gated one-tap demo accounts (Alex/Elena); `ensureDemoAccounts` deletes any other `is_demo` profile |
 | `db.js` | Pool, `withTransaction`, `runMigrations`, `initDb` (base schema → migrations → dev seeding) |
 | `dbSafety.js` | **New in Phase 0.** Pure rules for destructive migrations, migration naming/order, and where fake accounts may be seeded |

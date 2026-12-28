@@ -13,7 +13,8 @@ Fixed in Phase 1 and no longer limitations: age/eligibility gating (REST and soc
 - **Apple Sign In is missing** (BLOCKED, needs an Apple developer account). It is required on iOS if Google sign-in is offered. The Facebook/Apple placeholder buttons were removed.
 - **Google sign-in on the web app is not available** (the app says so); the server supports it. The native flow has not been run on a device or against real Google.
 - **Real e-mail delivery (Resend) is untested.** Production now refuses to start without `RESEND_API_KEY` and `MAIL_FROM` — the next production deploy needs them.
-- **Policy texts are drafts** (version label `draft-1`, no effective date) and need legal review; no re-acceptance flow, no deletion, no data export. Planned: Phase 6.
+- **AI writing help shares one daily allowance** between members and live demo visitors, so demo visitors can use it up. Members who joined before privacy policy `draft-2` were not asked to accept the new text; the app tells them where their answers go.
+- **Policy texts are drafts** (terms `draft-1`, privacy `draft-2`, no effective date) and need legal review; no re-acceptance flow, no deletion, no data export. Planned: Phase 6.
 - Discovery supports age range, city, spoken language and relationship intention. City is an optional self-declared label and matches case-insensitively. Spelling variants are not resolved. Distance and GPS search are pending. Stored legacy coordinates are not exposed.
 - **Private photo reports need a person to review them.** Nobody is notified, so staff have to open the dashboard regularly; see `PRIVATE_PHOTO_REVIEW_RUNBOOK.md`. Screenshots cannot be prevented, and albums are stored in PostgreSQL (up to 30 MB per member).
 - Uploaded images are not re-encoded (EXIF/GPS survives) and there is **no content moderation of any kind**; profile images are public by id; stories are visible to every eligible member. Planned: Phase 7.

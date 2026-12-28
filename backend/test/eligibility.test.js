@@ -191,6 +191,7 @@ test("every route declares its protection (public / session / adult / eligible /
     ["/api/safety", require("../safetyRoutes").router],
     ["/api/stories", media.storiesRouter],
     ["/api/onboarding", require("../onboarding").router],
+    ["/api/ai", require("../ai/routes").router],
     ["/api/admin", require("../admin/routes").router],
   ];
   const actual = {};
@@ -250,6 +251,9 @@ test("every route declares its protection (public / session / adult / eligible /
     "POST /api/matches/:matchId/read": "eligible",
     "POST /api/matches/quick": "eligible",
     "DELETE /api/matches/:matchId": "eligible",
+    "GET /api/ai/status": "session",
+    "POST /api/ai/bio": "adult",
+    "POST /api/ai/icebreakers": "eligible",
     "POST /api/safety/blocks": "eligible",
     "POST /api/safety/reports": "eligible",
     "GET /api/onboarding": "session",
@@ -282,6 +286,7 @@ test("every router mounted in index.js is in the inventory", () => {
     .sort();
   assert.deepEqual(mounted, [
     "/api/admin admin.router",
+    "/api/ai ai.router",
     "/api/auth accountSecurity.router",
     "/api/auth auth.router",
     "/api/auth oauth.router",

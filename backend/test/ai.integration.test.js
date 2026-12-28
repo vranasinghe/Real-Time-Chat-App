@@ -86,3 +86,126 @@ test("resetting a demo room does not give the app-wide allowance back", async ()
   assert.equal((await call(login.data.token, "POST", "/api/auth/demo/reset")).status, 200);
   assert.equal(await used("app"), 1);
 });
+
+// ---- routes ------------------------------------------------------------------------------------
+
+const config = require("../config");
+const writing = require("../ai/writing");
+const real = { ...writing };
+const BIOS = [{ style: "funny", text: "F" }, { style: "sincere", text: "I" }, { style: "short", text: "S" }];
+let asked;
+test.beforeEach(() => {
+  asked = [];
+  writing.bios = async (input) => { asked.push(input); return BIOS; };
+  writing.openers = async (input) => { asked.push(input); return ["a", "b", "c"]; };
+});
+test.after(() => Object.assign(writing, real));
+
+async function member({ eligible = true, interests = [], languages = [] } = {}) {
+  const res = await call(null, "POST", "/api/auth/register", {
+    email: `ai-${crypto.randomUUID()}@example.com`, password: "Str0ng#Pass-ai1", name: "Nobody", birthdate: "1990-06-15", accepted_policies: POLICY_VERSIONS,
+  });
+  assert.equal(res.status, 201, JSON.stringify(res.data));
+  const { id } = res.data.user;
+  if (eligible) {
+    await db.query("UPDATE profiles SET email_verified_at = now(), profile_completed_at = now(), interests = $2, languages = $3 WHERE id = $1", [id, interests, languages]);
+  }
+  return { id, token: res.data.token };
+}
+async function matched(a, b) {
+  const id = crypto.randomUUID();
+  const [first, second] = [a.id, b.id].sort();
+  await db.query("INSERT INTO matches (id, user_a, user_b, expires_at) VALUES ($1, $2, $3, now() + interval '1 day')", [id, first, second]);
+  return id;
+}
+const askBio = (m, body = { answers: ["Hiking", ""] }) => call(m.token, "POST", "/api/ai/bio", body);
+const askOpeners = (m, match_id) => call(m.token, "POST", "/api/ai/icebreakers", { match_id });
+
+test("bio help works during sign-up and uses interests only once they are confirmed", async () => {
+  const m = await member({ eligible: false });
+  await db.query("UPDATE profiles SET interests = '{Tacos}' WHERE id = $1", [m.id]);
+  const first = await askBio(m, { answers: [" Hiking ", ""], bio: " Hi " });
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  assert.deepEqual(first.data, { suggestions: BIOS });
+  assert.deepEqual(asked[0], { answers: ["Hiking", ""], bio: "Hi", interests: [] });
+  assert.equal((await call(m.token, "PATCH", "/api/onboarding/interests", { interests: ["Tea"] })).status, 200);
+  await askBio(m);
+  assert.deepEqual(asked[1].interests, ["Tea"]);
+});
+
+test("bio help checks what it is given before counting a request", async () => {
+  const m = await member();
+  for (const body of [
+    {}, { answers: ["", " "] }, { answers: ["a"] }, { answers: ["a", "b", "c"] }, { answers: ["a", 5] },
+    { answers: ["x".repeat(301), ""] }, { answers: ["a", ""], bio: "x".repeat(1001) }, { answers: ["a", ""], bio: 5 },
+  ]) {
+    const res = await askBio(m, body);
+    assert.equal(res.status, 400, JSON.stringify(body).slice(0, 60));
+    assert.equal(res.data.code, "invalid_answers");
+  }
+  assert.equal(await used("app"), 0);
+  assert.equal((await askBio(m, { answers: ["", ""], bio: "I hike" })).status, 200, "the current bio alone is enough");
+});
+
+test("icebreakers send interests and shared languages only", async () => {
+  const many = Array.from({ length: 20 }, (_, i) => `i${i}`);
+  const a = await member({ interests: many, languages: ["si", "en"] });
+  const b = await member({ interests: ["Tea"], languages: ["en", "ta"] });
+  const matchId = await matched(a, b);
+  const res = await askOpeners(a, matchId);
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  assert.deepEqual(res.data, { suggestions: ["a", "b", "c"] });
+  assert.deepEqual(asked, [{ mine: many.slice(0, 15), theirs: ["Tea"], languages: ["en"] }]);
+  await askOpeners(b, matchId);
+  assert.deepEqual([asked[1].mine, asked[1].theirs], [["Tea"], many.slice(0, 15)], "each side sees it their way round");
+});
+
+test("icebreakers need an active match the member belongs to", async () => {
+  const [a, b, outsider] = [await member(), await member(), await member()];
+  const matchId = await matched(a, b);
+  assert.equal((await askOpeners(outsider, matchId)).status, 404);
+  assert.equal((await askOpeners(a, undefined)).status, 404);
+  assert.equal((await askOpeners(a, { x: 1 })).status, 404);
+  await db.query("INSERT INTO user_blocks (blocker_id, blocked_id) VALUES ($1, $2)", [b.id, a.id]);
+  assert.equal((await askOpeners(a, matchId)).status, 404);
+  await db.query("DELETE FROM user_blocks WHERE blocker_id = $1", [b.id]);
+  await db.query("UPDATE profiles SET status = 'banned' WHERE id = $1", [b.id]);
+  assert.equal((await askOpeners(a, matchId)).status, 404, "nothing about a banned member is used");
+  await db.query("UPDATE profiles SET status = 'active' WHERE id = $1", [b.id]);
+  await db.query("UPDATE matches SET ended_at = now() WHERE id = $1", [matchId]);
+  assert.equal((await askOpeners(a, matchId)).status, 404);
+  assert.equal(await used("app"), 0);
+  assert.equal(asked.length, 0);
+  assert.equal((await askOpeners(await member({ eligible: false }), matchId)).status, 403);
+});
+
+test("limits, failures, no session and no key", async () => {
+  const m = await member();
+  assert.equal((await call(null, "POST", "/api/ai/bio", { answers: ["a", ""] })).status, 401);
+  assert.deepEqual((await call(m.token, "GET", "/api/ai/status")).data, { enabled: true });
+
+  await setUsed(`member:${m.id}`, 9);
+  assert.equal((await askBio(m)).status, 200);
+  const over = await askBio(m);
+  assert.deepEqual([over.status, over.data.code], [429, "ai_limit"]);
+  assert.match(over.data.error, /You have used today's/);
+
+  const other = await member();
+  await db.query("UPDATE ai_usage SET used = 500 WHERE scope = 'app'");
+  assert.match((await askBio(other)).data.error, /used up for today/);
+
+  await db.query("DELETE FROM ai_usage");
+  writing.bios = async () => { throw Object.assign(new Error("no"), { code: "ai_failed" }); };
+  const failed = await askBio(other);
+  assert.deepEqual([failed.status, failed.data.code], [502, "ai_failed"]);
+  assert.equal(await used("app"), 1, "a failed call may still have cost money");
+
+  config.ai.enabled = false;
+  try {
+    assert.deepEqual((await call(m.token, "GET", "/api/ai/status")).data, { enabled: false });
+    const off = await askBio(m);
+    assert.deepEqual([off.status, off.data.code], [503, "ai_off"]);
+  } finally {
+    config.ai.enabled = true;
+  }
+});
