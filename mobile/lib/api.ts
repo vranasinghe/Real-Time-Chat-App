@@ -4,6 +4,7 @@
 //   - native: Authorization: Bearer <token from secure storage>
 //   - timeouts, one retry for network failures, friendly errors, central 401 handling
 
+import { accountNotice } from "./accountNotice";
 import { API_BASE, CONFIG_ERROR, IS_WEB } from "./config";
 
 export type ApiErrorKind = "http" | "network" | "timeout" | "config" | "parse";
@@ -26,7 +27,8 @@ const NETWORK_RETRY_DELAY_MS = 1500;
 
 type Hooks = {
   getToken: () => string | null;
-  onUnauthorized: () => void;
+  /** notice: why the account was refused, when that is what ended the session */
+  onUnauthorized: (notice: string | null) => void;
 };
 let hooks: Hooks = { getToken: () => null, onUnauthorized: () => {} };
 
@@ -106,7 +108,9 @@ export async function authFetch(path: string, init: RequestOptions = {}): Promis
     res = await fetchOnce(url, request);
   }
 
-  if (res.status === 401 && !isAnonymousPath(path) && hooks.getToken() === token) hooks.onUnauthorized();
+  if (res.status === 401 && !isAnonymousPath(path) && hooks.getToken() === token) {
+    hooks.onUnauthorized(accountNotice(await res.clone().json().catch(() => null)));
+  }
   return res;
 }
 
@@ -129,7 +133,7 @@ export async function apiJson<T = any>(path: string, init: RequestOptions = {}):
     }
   }
   if (!res.ok) {
-    throw new ApiError(data?.error || data?.message || `Request failed (${res.status})`, "http", res.status, data?.code);
+    throw new ApiError(accountNotice(data) || data?.error || data?.message || `Request failed (${res.status})`, "http", res.status, data?.code);
   }
   return data as T;
 }

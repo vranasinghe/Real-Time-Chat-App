@@ -26,11 +26,13 @@ delete process.env.RESEND_API_KEY;
 
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
+const bcrypt = require("bcryptjs");
 const { server, io } = require("../index");
 const db = require("../db");
 const config = require("../config");
 const session = require("../session");
 const { userRoom } = require("../realtime");
+const { STATUS_REASONS } = require("../eligibility");
 const { io: connect } = require("socket.io-client");
 const totp = require("../admin/totp");
 const { createStaff, disableStaff } = require("../admin/staff");
@@ -350,35 +352,65 @@ test("closing a report records who, what and why, once", async () => {
   assert.deepEqual([detail.outcome, detail.review_note, detail.reviewed_by], ["action_taken", "Warned", staff.email]);
 });
 
+// ---- the demo admin button (a local convenience, see config.js) -----------------------------------
+
+test("the demo admin button is off by default", async () => {
+  assert.deepEqual((await call("GET", "/demo")).data, { enabled: false });
+  const res = await call("POST", "/demo");
+  assert.deepEqual([res.status, res.cookie], [404, null]);
+  assert.equal((await db.query("SELECT 1 FROM admin_users WHERE email = 'demo-admin@example.test'")).rowCount, 0);
+});
+
+test("where it is on, the button opens a recorded admin session, and always the same account", async () => {
+  config.admin.demoLogin = true;
+  try {
+    assert.deepEqual((await call("GET", "/demo")).data, { enabled: true });
+    assert.equal((await call("POST", "/demo", { headers: {} })).status, 403, "only from the dashboard itself");
+    const opened = await Promise.all([call("POST", "/demo"), call("POST", "/demo")]);
+    for (const res of opened) {
+      assert.deepEqual([res.status, res.data], [200, { staff: { email: "demo-admin@example.test", role: "admin" } }]);
+      assert.equal((await call("GET", "/me", { cookie: res.cookie.split(";")[0] })).status, 200);
+    }
+    const accounts = (await db.query("SELECT id FROM admin_users WHERE email = 'demo-admin@example.test'")).rows;
+    assert.equal(accounts.length, 1);
+    assert.deepEqual((await audit(accounts[0].id)).map((e) => [e.action, e.note]), [["login", "demo button"], ["login", "demo button"]]);
+
+    await disableStaff("demo-admin@example.test");
+    assert.equal((await call("POST", "/demo")).status, 403, "a disabled account stays disabled");
+  } finally {
+    config.admin.demoLogin = false;
+  }
+});
+
 // ---- acting on the account ---------------------------------------------------------------------
 
 const act = (staff, r, action, body) => call("POST", `/reports/${r.id}/${action}`, { cookie: staff.cookie, body });
-const account = async (r) => (await db.query("SELECT status, suspended_until, token_version FROM profiles WHERE id = $1", [r.reported.id])).rows[0];
+const account = async (r) => (await db.query("SELECT status, status_reason, suspended_until, token_version FROM profiles WHERE id = $1", [r.reported.id])).rows[0];
 const detailOf = async (staff, r) => (await call("GET", `/reports/${r.id}`, { cookie: staff.cookie })).data;
 
 test("a moderator suspends for a set time: recorded, shown with the report, and the report stays open", async () => {
   const staff = await signedIn();
   const r = await report();
-  assert.equal((await act(staff, r, "suspend", { days: 7, note: " Threats " })).status, 200);
+  assert.equal((await act(staff, r, "suspend", { reason: "harassment", days: 7, note: " Threats " })).status, 200);
   const { status, suspended_until: until } = await account(r);
   assert.equal(status, "suspended");
   assert.ok(Math.abs(until - Date.now() - 7 * 86400_000) < 60_000);
-  assert.deepEqual((await audit(staff.id)).at(-1), { action: "member_suspended", target_id: r.reported.id, report_id: r.id, note: "7 days: Threats" });
+  assert.deepEqual((await audit(staff.id)).at(-1), { action: "member_suspended", target_id: r.reported.id, report_id: r.id, note: "7 days, harassment: Threats" });
   const detail = await detailOf(staff, r);
   assert.deepEqual([detail.reported.status, detail.reported.suspended_until, detail.reviewed_at], ["suspended", until.toISOString(), null]);
-  assert.deepEqual(detail.history.map(({ at, ...h }) => [typeof at, h]), [["string", { action: "member_suspended", by: staff.email, note: "7 days: Threats" }]]);
+  assert.deepEqual(detail.history.map(({ at, ...h }) => [typeof at, h]), [["string", { action: "member_suspended", by: staff.email, note: "7 days, harassment: Threats" }]]);
 });
 
 test("a suspension without an end lasts, and one whose end has passed no longer counts", async () => {
   const staff = await signedIn();
   const r = await report();
-  assert.equal((await act(staff, r, "suspend", { days: null, note: "Age check" })).status, 200);
+  assert.equal((await act(staff, r, "suspend", { reason: "harassment", days: null, note: "Age check" })).status, 200);
   assert.equal((await account(r)).suspended_until, null);
-  assert.equal((await audit(staff.id)).at(-1).note, "until lifted: Age check");
+  assert.equal((await audit(staff.id)).at(-1).note, "until lifted, harassment: Age check");
   await db.query("UPDATE profiles SET suspended_until = now() - interval '1 minute' WHERE id = $1", [r.reported.id]);
   const { reported } = await detailOf(staff, r);
   assert.deepEqual([reported.status, reported.suspended_until], ["active", null]);
-  assert.equal((await act(staff, r, "suspend", { days: 1, note: "Again" })).status, 200);
+  assert.equal((await act(staff, r, "suspend", { reason: "harassment", days: 1, note: "Again" })).status, 200);
 });
 
 test("suspending ends the member's session and closes the open connection at once", async () => {
@@ -391,22 +423,54 @@ test("suspending ends the member's session and closes the open connection at onc
   await new Promise((resolve, reject) => { socket.once("connect", resolve); socket.once("connect_error", reject); });
   assert.equal((await io.in(userRoom(r.reported.id)).fetchSockets()).length, 1);
   const closed = new Promise((resolve) => socket.once("disconnect", resolve));
-  assert.equal((await act(staff, r, "suspend", { days: 1, note: "Threats" })).status, 200);
+  assert.equal((await act(staff, r, "suspend", { reason: "harassment", days: 1, note: "Threats" })).status, 200);
   assert.equal(await closed, "io server disconnect");
   const me = await fetch(`${origin}/api/auth/me`, { headers: { Authorization: `Bearer ${token}` } });
-  assert.deepEqual([me.status, (await me.json()).code], [401, "account_suspended"]);
+  const { code, notice } = await me.json();
+  assert.deepEqual([me.status, code], [401, "account_suspended"]);
+  assert.deepEqual(notice, { reason: STATUS_REASONS.harassment, until: (await account(r)).suspended_until.toISOString() });
+});
+
+test("the member is told the chosen reason and the end date, never the staff note, and only with the right password", async () => {
+  const [staff, admin, r] = [await signedIn("moderator"), await signedIn("admin"), await report()];
+  const password = "Right#Pass1234";
+  const email = `told-${crypto.randomUUID()}@example.test`;
+  await db.query("UPDATE profiles SET email = $2, password = $3 WHERE id = $1", [r.reported.id, email, await bcrypt.hash(password, 4)]);
+  const login = async (pass) => {
+    const res = await fetch(base.replace("/admin", "/auth/login"), {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password: pass }),
+    });
+    return { status: res.status, data: await res.json() };
+  };
+  assert.equal((await act(staff, r, "suspend", { reason: "scam", days: 7, note: "Reported by Nadia" })).status, 200);
+  assert.deepEqual(await login(password), {
+    status: 403,
+    data: {
+      error: "This account is suspended.", code: "account_suspended",
+      notice: { reason: STATUS_REASONS.scam, until: (await account(r)).suspended_until.toISOString() },
+    },
+  });
+  assert.deepEqual(Object.keys((await login("Wrong#Pass1234")).data), ["error", "code"], "a stranger learns nothing");
+
+  assert.equal((await act(admin, r, "ban", { reason: "impersonation", note: "x" })).status, 200);
+  assert.deepEqual((await login(password)).data.notice, { reason: STATUS_REASONS.impersonation, until: null });
+  assert.equal((await audit(admin.id)).at(-1).note, "impersonation: x");
+
+  assert.equal((await act(admin, r, "reinstate", { note: "x" })).status, 200);
+  assert.equal((await account(r)).status_reason, null, "a lifted restriction leaves no reason behind");
+  assert.equal((await login(password)).status, 200);
 });
 
 test("only an admin can ban or reinstate", async () => {
   const [moderator, admin] = [await signedIn("moderator"), await signedIn("admin")];
   const r = await report();
-  const refused = await act(moderator, r, "ban", { note: "x" });
+  const refused = await act(moderator, r, "ban", { reason: "harassment", note: "x" });
   assert.deepEqual([refused.status, refused.data.code], [403, "admin_only"]);
   assert.equal((await account(r)).status, "active");
 
-  assert.equal((await act(moderator, r, "suspend", { days: 30, note: "Threats" })).status, 200);
+  assert.equal((await act(moderator, r, "suspend", { reason: "harassment", days: 30, note: "Threats" })).status, 200);
   assert.equal((await act(moderator, r, "reinstate", { note: "x" })).status, 403);
-  assert.equal((await act(admin, r, "ban", { note: "Repeated threats" })).status, 200);
+  assert.equal((await act(admin, r, "ban", { reason: "harassment", note: "Repeated threats" })).status, 200);
   assert.deepEqual([(await account(r)).status, (await account(r)).suspended_until], ["banned", null]);
   assert.equal((await act(admin, r, "reinstate", { note: "Mistaken identity" })).status, 200);
   assert.equal((await account(r)).status, "active");
@@ -420,14 +484,14 @@ test("an action that does not fit the account's state changes nothing", async ()
   const r = await report();
   const refuse = async (action, body) => {
     const before = await account(r);
-    const res = await act(admin, r, action, { note: "x", ...body });
+    const res = await act(admin, r, action, { note: "x", reason: "scam", ...body });
     assert.deepEqual([res.status, res.data.code], [409, "status_conflict"], action);
     assert.deepEqual(await account(r), before);
   };
   await refuse("reinstate");
-  await act(admin, r, "suspend", { days: 30, note: "x" });
+  await act(admin, r, "suspend", { reason: "harassment", days: 30, note: "x" });
   await refuse("suspend", { days: 1 }); // otherwise anyone could shorten a suspension
-  await act(admin, r, "ban", { note: "x" });
+  await act(admin, r, "ban", { reason: "harassment", note: "x" });
   await refuse("suspend", { days: 1 }); // otherwise a suspension could lift a ban
   await refuse("ban");
   for (const status of ["deleted", "pending_deletion"]) {
@@ -436,12 +500,12 @@ test("an action that does not fit the account's state changes nothing", async ()
   }
   const gone = await report();
   await db.query("DELETE FROM profiles WHERE id = $1", [gone.reported.id]);
-  assert.equal((await act(admin, gone, "ban", { note: "x" })).status, 409);
+  assert.equal((await act(admin, gone, "ban", { reason: "harassment", note: "x" })).status, 409);
 });
 
 test("two people suspending at once: one succeeds", async () => {
   const [a, b, r] = [await signedIn(), await signedIn(), await report()];
-  const results = await Promise.all([act(a, r, "suspend", { days: 1, note: "x" }), act(b, r, "suspend", { days: 30, note: "x" })]);
+  const results = await Promise.all([act(a, r, "suspend", { reason: "harassment", days: 1, note: "x" }), act(b, r, "suspend", { reason: "harassment", days: 30, note: "x" })]);
   assert.deepEqual(results.map((x) => x.status).sort(), [200, 409]);
 });
 
@@ -449,11 +513,14 @@ test("an action needs a reason, a known duration, a real report and the dashboar
   const admin = await signedIn("admin");
   const r = await report();
   for (const note of [undefined, "", "  ", 5, "x".repeat(1001)]) {
-    for (const action of ["suspend", "ban", "reinstate"]) assert.equal((await act(admin, r, action, { days: 1, note })).status, 400, action);
+    for (const action of ["suspend", "ban", "reinstate"]) assert.equal((await act(admin, r, action, { days: 1, reason: "scam", note })).status, 400, action);
   }
-  for (const days of [undefined, 0, -1, 2, 1.5, "7", 100000]) assert.equal((await act(admin, r, "suspend", { days, note: "x" })).status, 400, String(days));
+  for (const days of [undefined, 0, -1, 2, 1.5, "7", 100000]) assert.equal((await act(admin, r, "suspend", { reason: "harassment", days, note: "x" })).status, 400, String(days));
+  for (const reason of [undefined, null, "", 5, "Harassment", "toString", ["scam"]]) {
+    for (const action of ["suspend", "ban"]) assert.equal((await act(admin, r, action, { days: 1, note: "x", reason })).status, 400, `${action} ${reason}`);
+  }
   const demo = await report({ isDemo: true });
-  for (const id of [demo.id, crypto.randomUUID(), "x"]) assert.equal((await act(admin, { id }, "ban", { note: "x" })).status, 404);
+  for (const id of [demo.id, crypto.randomUUID(), "x"]) assert.equal((await act(admin, { id }, "ban", { reason: "harassment", note: "x" })).status, 404);
   assert.equal((await call("POST", `/reports/${r.id}/ban`, { cookie: admin.cookie, body: { note: "x" }, headers: {} })).status, 403);
   assert.equal((await account(r)).status, "active");
 });
@@ -461,7 +528,7 @@ test("an action needs a reason, a known duration, a real report and the dashboar
 test("a closed report still allows an action, so a mistake can be put right", async () => {
   const admin = await signedIn("admin");
   const r = await report();
-  await act(admin, r, "ban", { note: "x" });
+  await act(admin, r, "ban", { reason: "harassment", note: "x" });
   await act(admin, r, "resolve", { outcome: "action_taken" });
   assert.equal((await act(admin, r, "reinstate", { note: "Wrong person" })).status, 200);
 });
@@ -480,13 +547,13 @@ test("when the record cannot be written, nothing is shown, closed or suspended",
       assert.deepEqual(Object.keys(res.data), ["error"]);
     }
     assert.equal((await call("POST", `/reports/${r.id}/resolve`, { cookie: staff.cookie, body: { outcome: "no_action" } })).status, 500);
-    assert.equal((await act(staff, r, "suspend", { days: 1, note: "x" })).status, 500);
+    assert.equal((await act(staff, r, "suspend", { reason: "harassment", days: 1, note: "x" })).status, 500);
   } finally {
     await db.query("DROP TRIGGER refuse_audit ON audit_events");
     await db.query("DROP FUNCTION refuse_audit()");
   }
   assert.equal((await db.query("SELECT reviewed_at FROM user_reports WHERE id = $1", [r.id])).rows[0].reviewed_at, null);
-  assert.deepEqual(await account(r), { status: "active", suspended_until: null, token_version: 0 });
+  assert.deepEqual(await account(r), { status: "active", status_reason: null, suspended_until: null, token_version: 0 });
 });
 
 test("the record cannot be edited or deleted", async () => {

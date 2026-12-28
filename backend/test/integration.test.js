@@ -1343,9 +1343,15 @@ test("google sign-in: secure state and PKCE, a one-time code in the redirect (ne
     assert.equal((await squatted.c.call("GET", "/api/auth/me")).status, 401, "the squatter's session is gone");
 
     // ---- a suspended account cannot sign in through Google either
-    await accountStatus.setAccountStatus(io, verified.user.id, "suspended");
+    await accountStatus.setAccountStatus(io, verified.user.id, "suspended", { reason: "scam" });
     google = { email: verified.email, verified: true, name: "Gina", tokenOk: true };
-    assert.equal(await errorOf("code=c"), "account_suspended");
+    const bv = verifierOf();
+    const bst = await start(APP, oauth.s256(bv));
+    const bparams = codeFrom(await callback(`code=c&state=${stateOf(bst.data.url)}`));
+    assert.deepEqual([...bparams.keys()], ["code"], "the URL does not say that the account is suspended");
+    const refused = await new NativeClient().call("POST", "/api/auth/oauth/exchange", { code: bparams.get("code"), code_verifier: bv });
+    assert.deepEqual([refused.status, refused.data.code, refused.data.token], [403, "account_suspended", undefined]);
+    assert.deepEqual(refused.data.notice, { reason: require("../eligibility").STATUS_REASONS.scam, until: null });
 
     // ---- concurrency: one state / one code can be used by exactly ONE of two simultaneous requests
     google = { email: email("google-race"), verified: true, name: "Race", tokenOk: true };
@@ -1460,7 +1466,7 @@ test("the current migrations upgrade a pre-Phase-1 database without changing exi
       "015_discovery_filters.sql",
       "016_private_demo_rooms.sql",
       "017_private_photos.sql",
-      "018_demo_partner.sql", "019_end_to_end_encryption.sql", "020_admin.sql",
+      "018_demo_partner.sql", "019_end_to_end_encryption.sql", "020_admin.sql", "021_status_reason.sql",
     ]);
     assert.deepEqual(await db.runMigrations({ dir: MIGRATIONS_DIR, targetPool: pool, databaseUrl, env }), [], "re-running changes nothing");
 
@@ -1481,6 +1487,7 @@ test("the current migrations upgrade a pre-Phase-1 database without changing exi
       assert.equal(row.profile_completed_at, null);
       assert.deepEqual(row.onboarding_done, []);
       assert.equal(row.suspended_until, null);
+      assert.equal(row.status_reason, null);
       assert.equal(row.relationship_intention, null);
     }
     assert.ok(after.profiles.find((p) => p.id === "usr_old_a").email_verified_at, "an existing verification is kept");
@@ -1511,7 +1518,7 @@ test("the current migrations upgrade a pre-Phase-1 database without changing exi
         "015_discovery_filters.sql",
         "016_private_demo_rooms.sql",
         "017_private_photos.sql",
-        "018_demo_partner.sql", "019_end_to_end_encryption.sql", "020_admin.sql",
+        "018_demo_partner.sql", "019_end_to_end_encryption.sql", "020_admin.sql", "021_status_reason.sql",
       ]
     );
   });

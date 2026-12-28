@@ -35,7 +35,9 @@ export default function SignInScreen() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  // Starts with the reason the server ended the last session, when there is one. Shown once.
+  const [error, setError] = useState(() => useAppStore.getState().accountNotice ?? "");
+  useEffect(() => { useAppStore.setState({ accountNotice: null }); }, []);
 
   const signInStore = useAppStore((state) => state.signIn);
   const signInWithGoogle = useAppStore((state) => state.signInWithGoogle);

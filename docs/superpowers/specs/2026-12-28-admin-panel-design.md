@@ -33,6 +33,7 @@ User search, an audit log screen, appeals, statistics, password change, photo re
 - **Evidence:** a sealed encrypted message is labelled as unreadable; its ciphertext is not sent. Photo messages are named, not shown, because their body holds a decryption key. A reported private photo loads only when asked for. Each view writes its audit row first; if that fails, nothing is shown.
 - **Closing** writes the outcome and the audit row in one transaction. The screen warns when closing will permanently delete a photo its owner already removed.
 - **Staff accounts** are created only by `backend/scripts/admin-create.js`, run by the owner. It prints a generated password and the authenticator secret once.
+- **The demo admin button** (`ADMIN_DEMO_LOGIN=true`) signs in without credentials, for trying the dashboard on one computer. The server refuses to start with it in production, or with a database or dashboard address that is not local. An online demo would need its own made-up data, because an admin reads real reports.
 - **Dashboard:** `admin/`, a separate Vite and React site with its own Vercel project that proxies `/api/*` to the backend.
 
 ## Our calls
@@ -48,7 +49,9 @@ Approved on 2026-12-28, after part 1.
 - **Always through a report.** Staff act on the member a report names, so the record always says why, and demo accounts cannot be reached. Rejected: actions on any member id, which needs a member search first.
 - **Moderators** suspend for 1, 7 or 30 days, or until an admin lifts it. **Admins** can also ban and reinstate.
 - **A suspension applies only to an active account.** Otherwise a moderator could shorten a colleague's suspension or turn a ban into a suspension.
-- **A reason is required** and stays with staff. The report shows every earlier action on the same member.
+- **A note is required** and stays with staff. The report shows every earlier action on the same member.
 - **One transaction** holds the status change and its audit row. Connections close after the commit.
 - **Acting does not close the report.** A report of someone under 18 must stay open to keep its evidence.
+- **The member is told a reason and the end date** (added after part 2). Staff choose the reason from six fixed ones. Rejected: showing the note, because it can name the person who reported them. E-mail waits until Resend is verified.
+- **The app shows it on the sign-in screen**, at once when the app is open. Google sign-in returns the reason from the code exchange, not in the redirect URL, which browsers keep in their history.
 - **No second code check before a ban.** The Phase 2 plan asks for one; it is still to do.

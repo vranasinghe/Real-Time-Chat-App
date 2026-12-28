@@ -3,6 +3,7 @@ export type Person = { id: string; name: string | null; status: string | null };
 export type AccountAction = "suspend" | "ban" | "reinstate";
 export type AccountEvent = "member_suspended" | "member_banned" | "member_reinstated";
 export type Outcome = "no_action" | "action_taken";
+export type Queue = "open" | "closed";
 
 export type ReportRow = {
   id: string;
@@ -57,14 +58,19 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
 export const api = {
   me: () => call<{ staff: Staff }>("GET", "/me"),
   signIn: (email: string, password: string, code: string) => call<{ staff: Staff }>("POST", "/login", { email, password, code }),
+  // The demo admin button exists only on a developer's own computer (ADMIN_DEMO_LOGIN on the server).
+  demoEnabled: () => call<{ enabled: boolean }>("GET", "/demo").then((r) => r.enabled, () => false),
+  signInDemo: () => call<{ staff: Staff }>("POST", "/demo"),
   signOut: () => call<null>("POST", "/logout"),
-  reports: (status: "open" | "closed", offset: number) =>
+  reports: (status: Queue, offset: number) =>
     call<{ reports: ReportRow[]; total: number }>("GET", `/reports?status=${status}&offset=${offset}`),
+  total: (status: Queue) =>
+    call<{ total: number }>("GET", `/reports?status=${status}&limit=1`).then((r) => r.total),
   report: (id: string) => call<Report>("GET", `/reports/${encodeURIComponent(id)}`),
   resolve: (id: string, outcome: Outcome, note: string) =>
     call<{ ok: true }>("POST", `/reports/${encodeURIComponent(id)}/resolve`, { outcome, note }),
-  // days: how long a suspension lasts; null means until an admin lifts it
-  act: (id: string, action: AccountAction, note: string, days?: number | null) =>
-    call<{ ok: true }>("POST", `/reports/${encodeURIComponent(id)}/${action}`, { note, days }),
+  // reason: what the member is told, a key of REASONS. days: how long a suspension lasts; null means until an admin lifts it
+  act: (id: string, action: AccountAction, body: { note: string; reason?: string; days?: number | null }) =>
+    call<{ ok: true }>("POST", `/reports/${encodeURIComponent(id)}/${action}`, body),
   photoUrl: (id: string) => `/api/admin/reports/${encodeURIComponent(id)}/photo`,
 };

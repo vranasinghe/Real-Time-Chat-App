@@ -5,7 +5,7 @@ const express = require("express");
 const rateLimit = require("express-rate-limit");
 const config = require("../config");
 const logger = require("../logger");
-const { requireAdmin, requireDashboard, requireStaff, setCookie, signIn, signOut } = require("./session");
+const { fromThisComputer, requireAdmin, requireDashboard, requireStaff, setCookie, signIn, signInDemo, signOut } = require("./session");
 const { cleanEmail } = require("./staff");
 const accounts = require("./accounts");
 const reports = require("./reports");
@@ -42,6 +42,17 @@ const failureLimiter = rateLimit({
 router.post("/login", addressLimiter, failureLimiter, handle("sign-in", async (req, res) => {
   const opened = await signIn(req.body);
   if (!opened) return res.status(401).json({ error: "The e-mail, password or code is not right.", code: "invalid_credentials" });
+  setCookie(res, opened.token);
+  res.json({ staff: opened.staff });
+}));
+
+// The demo admin button. config.js refuses to turn it on anywhere but a developer's own computer.
+const demoAllowed = (req) => config.admin.demoLogin && fromThisComputer(req);
+router.get("/demo", (req, res) => res.json({ enabled: demoAllowed(req) }));
+router.post("/demo", handle("demo sign-in", async (req, res) => {
+  if (!demoAllowed(req)) return notFound(res);
+  const opened = await signInDemo();
+  if (!opened) return res.status(403).json({ error: "The demo admin account is disabled.", code: "disabled" });
   setCookie(res, opened.token);
   res.json({ staff: opened.staff });
 }));
@@ -86,15 +97,18 @@ router.post("/reports/:id/resolve", requireStaff, handle("closing a report", asy
 }));
 
 const accountAction = (action) => handle(action, async (req, res) => {
-  const { note, days } = req.body ?? {};
+  const { note, reason, days } = req.body ?? {};
   if (typeof note !== "string" || !note.trim() || note.trim().length > 1000) {
-    return res.status(400).json({ error: "Give a reason of up to 1,000 characters." });
+    return res.status(400).json({ error: "Write a note of up to 1,000 characters." });
+  }
+  if (action !== "reinstate" && !accounts.REASONS.includes(reason)) {
+    return res.status(400).json({ error: "Choose the reason the member is told." });
   }
   if (action === "suspend" && !accounts.SUSPENSION_DAYS.includes(days)) {
     return res.status(400).json({ error: "Choose how long the suspension lasts." });
   }
   const result = await accounts.act(req.app.get("socketio"), req.params.id, req.staff, action, {
-    note: note.trim(), days: action === "suspend" ? days : null,
+    note: note.trim(), reason: action === "reinstate" ? null : reason, days: action === "suspend" ? days : null,
   });
   if (result === "missing") return notFound(res);
   if (result === "conflict") {

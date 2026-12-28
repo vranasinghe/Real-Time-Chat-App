@@ -7,6 +7,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const totp = require("../admin/totp");
+const { fromThisComputer } = require("../admin/session");
 
 // RFC 6238, appendix B (SHA-1). The RFC prints 8 digits; authenticator apps show the last 6.
 const RFC_SECRET = Buffer.from("12345678901234567890");
@@ -51,7 +52,7 @@ function adminConfig(vars) {
     cwd: path.join(__dirname, ".."), encoding: "utf8",
     env: {
       ...process.env, NODE_ENV: "production", RENDER: "", CORS_ORIGIN: "https://app.example.test", RESEND_API_KEY: "", MAIL_FROM: "",
-      REQUIRE_EMAIL_VERIFICATION: "false", ADMIN_ORIGIN: "", ADMIN_TOTP_KEY: "", ...vars,
+      REQUIRE_EMAIL_VERIFICATION: "false", ADMIN_ORIGIN: "", ADMIN_TOTP_KEY: "", ADMIN_DEMO_LOGIN: "", ...vars,
     },
   });
   return run.status === 0 ? JSON.parse(run.stdout.trim().split("\n").pop()) : run.stderr;
@@ -61,9 +62,31 @@ test("the admin API is off until it is configured, and half a configuration stop
   const key = "k".repeat(32);
   const origin = "https://admin.example.test";
   assert.equal(adminConfig({}).enabled, false);
-  assert.deepEqual(adminConfig({ ADMIN_ORIGIN: origin + "/", ADMIN_TOTP_KEY: key }), { enabled: true, origin, totpKey: key });
+  assert.deepEqual(adminConfig({ ADMIN_ORIGIN: origin + "/", ADMIN_TOTP_KEY: key }), { enabled: true, origin, totpKey: key, demoLogin: false });
   assert.match(adminConfig({ ADMIN_ORIGIN: origin }), /ADMIN_TOTP_KEY/);
   assert.match(adminConfig({ ADMIN_TOTP_KEY: key }), /ADMIN_ORIGIN/);
   assert.match(adminConfig({ ADMIN_ORIGIN: origin, ADMIN_TOTP_KEY: "short" }), /at least 32/);
   assert.match(adminConfig({ ADMIN_ORIGIN: "http://admin.example.test", ADMIN_TOTP_KEY: key }), /https/);
+});
+
+test("the demo admin button works only with a local database and dashboard, and never in production", () => {
+  const local = {
+    NODE_ENV: "development", ADMIN_ORIGIN: "http://localhost:5174", ADMIN_TOTP_KEY: "k".repeat(32),
+    DATABASE_URL: "postgresql://nobody@127.0.0.1:1/none", ADMIN_DEMO_LOGIN: "true",
+  };
+  assert.equal(adminConfig(local).demoLogin, true);
+  assert.equal(adminConfig({ ...local, ADMIN_DEMO_LOGIN: "" }).demoLogin, false, "off unless asked for");
+  for (const over of [
+    { NODE_ENV: "production", ADMIN_ORIGIN: "https://localhost" },
+    { RENDER: "true", ADMIN_ORIGIN: "https://localhost" },
+    { DATABASE_URL: "postgresql://u@db.example.test/live" },
+    { ADMIN_ORIGIN: "https://admin.example.test" },
+    { ADMIN_ORIGIN: "", ADMIN_TOTP_KEY: "" },
+  ]) assert.match(adminConfig({ ...local, ...over }), /ADMIN_DEMO_LOGIN works only/, JSON.stringify(over));
+});
+
+test("the demo admin button answers only this computer", () => {
+  const from = (remoteAddress) => fromThisComputer({ socket: { remoteAddress } });
+  for (const own of ["127.0.0.1", "::1", "::ffff:127.0.0.1"]) assert.equal(from(own), true, own);
+  for (const other of ["192.168.1.20", "::ffff:192.168.1.20", "10.0.0.1", "", undefined]) assert.equal(from(other), false, String(other));
 });

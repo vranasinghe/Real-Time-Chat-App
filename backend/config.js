@@ -3,6 +3,7 @@
 // message instead of misbehaving at runtime.
 
 const path = require("path");
+const { isLocalDatabase } = require("./dbSafety");
 require("dotenv").config({ path: path.join(__dirname, ".env") });
 
 const env = process.env;
@@ -57,6 +58,12 @@ if (adminOrigin && !adminTotpKey) errors.push("ADMIN_TOTP_KEY is required when A
 if (adminTotpKey && !adminOrigin) errors.push("ADMIN_ORIGIN is required when ADMIN_TOTP_KEY is set");
 if (adminTotpKey && adminTotpKey.length < 32) errors.push("ADMIN_TOTP_KEY must be at least 32 characters");
 if (isProduction && adminOrigin && !adminOrigin.startsWith("https://")) errors.push("ADMIN_ORIGIN must start with https:// in production");
+// A button that signs in as an admin with no password or code, for trying the dashboard on your own computer.
+// Refused wherever real members could be behind it.
+const adminDemoLogin = env.ADMIN_DEMO_LOGIN === "true";
+if (adminDemoLogin && (isProduction || !adminTotpKey || !isLocalDatabase(env.DATABASE_URL) || !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(adminOrigin))) {
+  errors.push("ADMIN_DEMO_LOGIN works only in development, with ADMIN_ORIGIN and DATABASE_URL both on this computer");
+}
 
 const config = {
   isProduction,
@@ -79,7 +86,7 @@ const config = {
   nativeSessionDays: parseInt(env.NATIVE_SESSION_DAYS, 10) || 30,
   socketTicketSeconds: 30,
   demoLoginEnabled: demoLogin.enabled,
-  admin: { enabled: !!(adminOrigin && adminTotpKey), origin: adminOrigin, totpKey: adminTotpKey },
+  admin: { enabled: !!(adminOrigin && adminTotpKey), origin: adminOrigin, totpKey: adminTotpKey, demoLogin: adminDemoLogin },
   logLevel: env.LOG_LEVEL || "info",
 };
 

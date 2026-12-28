@@ -256,6 +256,8 @@ test("every route declares its protection (public / session / adult / eligible /
     "PATCH /api/onboarding/:step": "session",
     "POST /api/onboarding/complete": "session",
     "POST /api/admin/login": "public",
+    "GET /api/admin/demo": "public",
+    "POST /api/admin/demo": "public",
     "POST /api/admin/logout": "staff",
     "GET /api/admin/me": "staff",
     "GET /api/admin/reports": "staff",
@@ -297,4 +299,19 @@ test("every router mounted in index.js is in the inventory", () => {
     "/api/stories media.storiesRouter",
     "/api/swipes swipes",
   ]);
+});
+
+test("a refused member is told the reason chosen for them and when a suspension ends, and nothing else", () => {
+  const until = "2026-12-01T00:00:00.000Z";
+  const row = { status: "suspended", suspended_until: new Date(until), status_reason: "harassment", email: "x@example.test" };
+  assert.deepEqual(e.refusal(row, NOW), {
+    error: "This account is suspended.",
+    code: "account_suspended",
+    notice: { reason: e.STATUS_REASONS.harassment, until },
+  });
+  assert.deepEqual(e.refusal({ status: "suspended" }, NOW).notice, { reason: null, until: null }, "suspended before reasons were kept");
+  assert.deepEqual(e.refusal({ ...row, status: "banned" }, NOW).notice, { reason: e.STATUS_REASONS.harassment, until: null }, "a ban has no end");
+  assert.deepEqual(e.refusal({ ...row, status: "deleted" }, NOW), { error: "This account is closed.", code: "account_closed" });
+  assert.equal(e.refusal({ ...row, suspended_until: "2026-11-01T00:00:00Z" }, NOW), null, "the suspension is over");
+  assert.equal(e.refusal({ status: "active" }, NOW), null);
 });

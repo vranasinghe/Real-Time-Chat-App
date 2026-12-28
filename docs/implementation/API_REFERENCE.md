@@ -8,7 +8,7 @@ State after Phase 1 (2026-11-22). Every endpoint below exists in `backend/` and 
 - **Authentication.** Web: HttpOnly session cookie plus `X-Requested-With: dateza` and `X-Client-Platform: web` headers on every call (CSRF defence; an `Origin` header must be on the allow-list). Native: `Authorization: Bearer <token>` (token returned in the response body; web never receives it).
 - **Route classes** (enforced by middleware and by a route-inventory test that fails if a route has no declared class):
   - `public` no session needed
-  - `session` a valid session of an **active** account (suspended / banned / deleted accounts get **401** with `account_suspended | account_banned | account_closed`; a revoked token gets `session_revoked`)
+  - `session` a valid session of an **active** account (suspended / banned / deleted accounts get **401** with `account_suspended | account_banned | account_closed`; a revoked token gets `session_revoked`). A suspended or banned member also gets `notice` (see "Refused accounts")
   - `adult` session + a valid date of birth that makes the member 18 or older
   - `eligible` everything above **plus** verified e-mail and a completed profile (all dating features). Failure: **403** `{ "code": "not_eligible", "reason": "<first reason>", "reasons": [...] }` with reasons from: `birthdate_required`, `invalid_birthdate`, `not_adult`, `email_unverified`, `profile_incomplete`, `account_closing`.
   - `staff` a staff session (`/api/admin/*` only). Staff accounts are separate from members; no member session opens these routes
@@ -22,7 +22,7 @@ State after Phase 1 (2026-11-22). Every endpoint below exists in `backend/` and 
 |---|---|---|---|
 | `GET /api/auth/config` | public | — | `{ emailVerification, emailVerificationRequired, passwordReset, policies: { terms, privacy } }` — the policy versions a new member must accept |
 | `POST /api/auth/register` (alias `/signup`) | public | `{ email, password, name, birthdate, accepted_policies: { terms, privacy } }` | **201** `{ user, token? }` (token only for native). 400 `invalid_birthdate` (`reason`: `required`, `invalid_format`, `invalid_date`, `out_of_range`, `future`), 400 `underage` (**no account is created**), 400 `consent_required` (returns `policies`), 400 `weak_password`, 409 duplicate e-mail. Password rule: 8–72 chars with upper and lower case, a number and a symbol. Writes the profile and two `privacy_consents` rows in one transaction; marks `basics` and `birthday` confirmed |
-| `POST /api/auth/login` | public | `{ email, password }` | `{ user, token? }`. Wrong credentials: generic 401 `invalid_credentials`. **Correct password but suspended / banned / deleted → 403** `account_suspended | account_banned | account_closed` (no session). Sets rate-limit key per e-mail+IP |
+| `POST /api/auth/login` | public | `{ email, password }` | `{ user, token? }`. Wrong credentials: generic 401 `invalid_credentials`. **Correct password but suspended / banned / deleted → 403** `account_suspended | account_banned | account_closed` (no session), with a `notice` (see "Refused accounts"). Sets rate-limit key per e-mail+IP |
 | `POST /api/auth/logout` | public | — | clears the cookie |
 | `GET /api/auth/me` | session | — | the member's own profile **plus** `email_verified` and `eligibility: { eligible, reasons }`. Never `password` / `token_version` |
 | `POST /api/auth/complete-setup` | session | any of `name, gender, looking_for, bio, height_cm (100–250 or null), interests, photos` | Legacy edit endpoint, now narrow: **refuses** `birthdate` (400 `use_onboarding`), `lat`/`lng` (400 `location_not_supported`); `gender` ∈ `male, female, non_binary, other`; `looking_for` ∈ `male, female, everyone`; new photo entries must be images **the member uploaded** (400 `photo_not_owned`); cannot set completion, status or verification. Returns `{ user }` with eligibility |
@@ -39,8 +39,8 @@ State after Phase 1 (2026-11-22). Every endpoint below exists in `backend/` and 
 | Method & path | Class | Request | Response / notes |
 |---|---|---|---|
 | `GET /api/auth/google/url` (alias `/oauth/google/start`) | public | query `redirect_uri`, `code_challenge` (S256, 43 chars), optional `code_challenge_method=S256` | `{ url }` → Google. 400 `redirect_not_allowed` unless the URI **exactly** matches the allow-list (`dateza://auth-callback`; a configured web origin + `/auth-callback`; in development also `localhost` web and `exp://…/--/auth-callback`); 400 `pkce_required`; 503 if Google is not configured. Stores a random one-time `state` (hash only), the app's challenge and a PKCE verifier for the Google leg; 10-minute life |
-| `GET /api/auth/google/callback` | public | query `code`, `state` (called by the browser) | Consumes the state atomically, exchanges the code with Google (with PKCE), **requires a verified Google e-mail**, finds or creates the member, then **302** to the validated app URL with **only** `?code=<one-time code>` (or `?error=access_denied \| account_suspended \| account_banned \| account_closed \| sign_in_failed`). No token, user or e-mail ever appears in the URL; empty body; `Cache-Control: no-store`. An unknown / expired / replayed state → 400 page, no redirect |
-| `POST /api/auth/oauth/exchange` | public | `{ code, code_verifier }` | Checks `S256(verifier)` against the stored challenge, consumes the code (single use, 60 s) → `{ user, token? }` like login (web: cookie, no token). 400 `invalid_code`, 400 `platform_mismatch` (a web code cannot be exchanged as native, nor the reverse), 403 `account_*` |
+| `GET /api/auth/google/callback` | public | query `code`, `state` (called by the browser) | Consumes the state atomically, exchanges the code with Google (with PKCE), **requires a verified Google e-mail**, finds or creates the member, then **302** to the validated app URL with **only** `?code=<one-time code>` (or `?error=access_denied \| sign_in_failed`). A suspended, banned or closed account also gets a code: the exchange refuses it, so the URL does not say so. No token, user or e-mail ever appears in the URL; empty body; `Cache-Control: no-store`. An unknown / expired / replayed state → 400 page, no redirect |
+| `POST /api/auth/oauth/exchange` | public | `{ code, code_verifier }` | Checks `S256(verifier)` against the stored challenge, consumes the code (single use, 60 s) → `{ user, token? }` like login (web: cookie, no token). 400 `invalid_code`, 400 `platform_mismatch` (a web code cannot be exchanged as native, nor the reverse), 403 `account_*` with a `notice`, like login |
 | `GET /api/auth/google/mock-login` | public | `state` | **Development only** account chooser (needs `ALLOW_MOCK_GOOGLE_LOGIN=true`, no client id, not production); 404 otherwise |
 
 Linking rules: a verified existing account with the same e-mail is signed in as itself (password untouched). An existing **unverified** account is verified by the Google proof, gets a random password and loses every session (a pre-registered account cannot be used to hijack it). A new Google member has no date of birth and has not accepted the policies; onboarding asks for both.
@@ -139,17 +139,29 @@ Used only by the dashboard in `admin/`. Every path answers **404** until `ADMIN_
 | Method & path | Class | Notes |
 |---|---|---|
 | `POST /api/admin/login` `{ email, password, code }` | public | `{ staff: { email, role } }`. Any wrong value: the same **401 `invalid_credentials`**. A code works once. 10 failures / 15 min per e-mail and address, 50 tries / 15 min per address (`ADMIN_LOGIN_IP_LIMIT`) |
+| `GET /api/admin/demo` | public | `{ enabled }`: whether the dashboard shows the demo admin button |
+| `POST /api/admin/demo` | public | signs in as `demo-admin@example.test` (admin) with no password or code. **404** unless `ADMIN_DEMO_LOGIN=true`, which the server accepts only in development with a local database and dashboard, and only for a connection from the same computer |
 | `GET /api/admin/me` | staff | `{ staff }` |
 | `POST /api/admin/logout` | staff | 204 |
 | `GET /api/admin/reports?status=open\|closed&limit&offset` | staff | `{ reports, total }`. Open: `underage` first, then oldest. Demo reports are left out. `limit` 1 to 100, default 50 |
 | `GET /api/admin/reports/:id` | staff | the report and its evidence. `message.text` is `null` for a sealed or photo message. Recorded as `report_viewed` |
 | `GET /api/admin/reports/:id/photo` | staff | the reported private photo. Recorded as `photo_viewed` |
 | `POST /api/admin/reports/:id/resolve` `{ outcome, note? }` | staff | `outcome` is `no_action` or `action_taken`. **409 `already_closed`** the second time. It does not change the member's account |
-| `POST /api/admin/reports/:id/suspend` `{ days, note }` | staff | suspends the reported member. `days` is `1`, `7`, `30` or `null` (until an admin lifts it). Only from `active` |
-| `POST /api/admin/reports/:id/ban` `{ note }` | admin | from `active` or `suspended` |
+| `POST /api/admin/reports/:id/suspend` `{ days, reason, note }` | staff | suspends the reported member. `days` is `1`, `7`, `30` or `null` (until an admin lifts it). Only from `active` |
+| `POST /api/admin/reports/:id/ban` `{ reason, note }` | admin | from `active` or `suspended` |
 | `POST /api/admin/reports/:id/reinstate` `{ note }` | admin | from `suspended` or `banned`; the member signs in again |
 
-The three account actions need a `note` (1 to 1,000 characters), work on open and closed reports, and leave the report as it is. A state that does not allow the action: **409 `status_conflict`**. The change and its audit row are saved together; the member's connections are closed after that. `GET /reports/:id` lists earlier actions on the member in `history`.
+`reason` is what the member is told: `harassment`, `scam`, `impersonation`, `inappropriate`, `underage` or `other`. The three account actions need a `note` (1 to 1,000 characters), which only staff see. They work on open and closed reports, and leave the report as it is. A state that does not allow the action: **409 `status_conflict`**. The change and its audit row are saved together; the member's connections are closed after that. `GET /reports/:id` lists earlier actions on the member in `history`.
+
+### Refused accounts
+
+A suspended or banned member who proves the account is theirs (the right password, a Google sign-in, or a session they already had) gets:
+
+```json
+{ "error": "This account is suspended.", "code": "account_suspended", "notice": { "reason": "Scams, spam or asking people for money.", "until": "2027-01-04T09:00:00.000Z" } }
+```
+
+`reason` is `null` for a restriction from before migration 021. `until` is `null` for a ban and for a suspension that lasts until an admin lifts it. A wrong password gets the usual 401 and none of this. The staff note is never sent. The wording is in `backend/eligibility.js`.
 
 ## Not available yet
 

@@ -69,7 +69,7 @@ function passesCsrf(req) {
 let userLookup = async (id) => {
   const db = require("./db");
   const r = await db.query(
-    `SELECT p.token_version, p.is_demo, p.status, p.suspended_until, p.birthdate::text AS birthdate,
+    `SELECT p.token_version, p.is_demo, p.status, p.suspended_until, p.status_reason, p.birthdate::text AS birthdate,
             p.email_verified_at, p.profile_completed_at, p.demo_room_id, p.demo_persona,
             r.expires_at AS demo_expires_at
      FROM profiles p LEFT JOIN demo_rooms r ON r.id = p.demo_room_id WHERE p.id = $1`,
@@ -81,12 +81,7 @@ function setUserLookup(fn) {
   userLookup = fn;
 }
 
-const PROBLEM_MESSAGES = {
-  session_revoked: "Your session has ended. Please sign in again.",
-  account_suspended: "This account is suspended.",
-  account_banned: "This account has been closed for breaking the community rules.",
-  account_closed: "This account is closed.",
-};
+const SESSION_REVOKED = { error: "Your session has ended. Please sign in again.", code: "session_revoked" };
 
 // Decides whether a token still stands for a usable account. problem is null when it does.
 //   session_revoked   the account is gone, the token was superseded (password change / sign out
@@ -182,7 +177,7 @@ const authenticateToken = async (req, res, next) => {
   }
   if (loaded.problem) {
     if (via === "cookie") clearSessionCookie(res);
-    return res.status(401).json({ error: PROBLEM_MESSAGES[loaded.problem], code: loaded.problem });
+    return res.status(401).json(loaded.problem === "session_revoked" ? SESSION_REVOKED : eligibility.refusal(loaded.account));
   }
   req.user = decoded;
   req.account = loaded.account;

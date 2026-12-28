@@ -32,6 +32,16 @@ const REASON_MESSAGES = Object.freeze({
   profile_incomplete: "Finish setting up your profile to continue.",
 });
 
+// What a suspended or banned member is told. Staff choose one (admin/accounts.js); their own note is never sent.
+const STATUS_REASONS = Object.freeze({
+  harassment: "Harassing or threatening other people.",
+  scam: "Scams, spam or asking people for money.",
+  impersonation: "Pretending to be someone else.",
+  inappropriate: "Sharing inappropriate content.",
+  underage: "We could not confirm that you are 18 or older.",
+  other: "Breaking the community rules.",
+});
+
 /** DATE columns arrive as "YYYY-MM-DD" strings (see db.js) but tolerate Date objects. */
 function dateOnly(value) {
   if (value == null) return null;
@@ -58,6 +68,22 @@ function statusProblem(account, now = new Date()) {
     case "deleted": return "account_closed";
     default: return null; // active, pending_deletion (may sign in to cancel; not eligible)
   }
+}
+
+/**
+ * The answer to a member whose account may not hold a session, otherwise null. Only for someone who proved
+ * the account is theirs: the reason and the end date are not for strangers.
+ */
+function refusal(account, now = new Date()) {
+  const code = statusProblem(account, now);
+  if (!code) return null;
+  const answer = { error: REASON_MESSAGES[code], code };
+  if (code === "account_closed") return answer;
+  const until = code === "account_suspended" && account.suspended_until;
+  return {
+    ...answer,
+    notice: { reason: STATUS_REASONS[account.status_reason] ?? null, until: until ? new Date(until).toISOString() : null },
+  };
 }
 
 function ageReason(account, now) {
@@ -153,9 +179,11 @@ function candidateSql(alias = "p") {
 
 module.exports = {
   REASON_MESSAGES,
+  STATUS_REASONS,
   dateOnly,
   effectiveStatus,
   statusProblem,
+  refusal,
   evaluate,
   evaluateAdult,
   withEligibility,

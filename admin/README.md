@@ -9,6 +9,8 @@ Staff sign in here to read and close member reports. It is a separate site from 
 3. Create your account: `cd backend`, then `node scripts/admin-create.js you@example.com admin`. It names the database it will change and asks first. Save the password and add the key to an authenticator app.
 4. In `admin/`: `npm ci`, then `npm run dev`. If the backend is not on port 3000, set `ADMIN_BACKEND_URL` first.
 
+To look around without an account, use a local database and set `ADMIN_DEMO_LOGIN=true` as well: the sign-in page then shows **Continue as demo admin** and step 3 is not needed. The server refuses to start with it in production or with a hosted database.
+
 ## Put it online
 
 1. Create a second Vercel project from this repository with `admin` as its root directory. `vercel.json` sends `/api/admin/*` to the backend on Render.
