@@ -3,6 +3,7 @@ import { View, Text, Pressable } from "react-native";
 import { Minus, Plus } from "lucide-react-native";
 import { OnboardingShell, goToNextStep } from "@/components/onboarding/OnboardingShell";
 import { TextField } from "@/components/TextField";
+import { BioCoach } from "@/components/BioCoach";
 import { useOnboarding } from "@/lib/onboardingStore";
 
 const MIN_HEIGHT = 100;
@@ -47,6 +48,7 @@ export default function AboutScreen() {
       onSkip={() => submit({ bio: null, height_cm: null })}
     >
       <TextField label="Bio" placeholder="A few words about you" value={bio} onChangeText={setBio} multiline maxLength={1000} style={{ minHeight: 96, textAlignVertical: "top" }} />
+      <BioCoach bio={bio} onPick={setBio} />
 
       <Text className="text-text-secondary font-sans font-medium text-[14px] mt-2 mb-2">Height (optional)</Text>
       {height === null ? (
