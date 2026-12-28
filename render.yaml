@@ -43,3 +43,4 @@ projects:
               # (32+ random characters) are set in the dashboard. Keep a copy of the key: it is needed to add staff.
               # Optional: add RESEND_API_KEY and MAIL_FROM in the dashboard to enable email.
               # Without a provider, verification is optional and password reset is unavailable.
+              # Optional: add ANTHROPIC_API_KEY in the dashboard to turn on AI writing help. It costs money per request.

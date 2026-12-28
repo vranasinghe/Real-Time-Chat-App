@@ -80,6 +80,14 @@ const config = {
   socketTicketSeconds: 30,
   demoLoginEnabled: demoLogin.enabled,
   admin: { enabled: !!(adminOrigin && adminTotpKey), origin: adminOrigin, totpKey: adminTotpKey },
+  // AI writing help (see ai/). Off without a key.
+  ai: {
+    enabled: !!env.ANTHROPIC_API_KEY,
+    apiKey: env.ANTHROPIC_API_KEY || "",
+    model: env.AI_MODEL || "claude-opus-5-6",
+    memberDailyLimit: parseInt(env.AI_MEMBER_DAILY_LIMIT, 10) || 10,
+    dailyLimit: parseInt(env.AI_DAILY_LIMIT, 10) || 500,
+  },
   logLevel: env.LOG_LEVEL || "info",
 };
 
