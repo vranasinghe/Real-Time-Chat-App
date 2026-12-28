@@ -417,6 +417,43 @@ test("swipe validation and one match per pair", async () => {
   assert.equal(rows[0].n, 1);
 });
 
+test("a like is announced once, and only when it shows up in the other member's Likes You", async () => {
+  const ann = await signUpNative("Ann");
+  const ben = await signUpNative("Ben");
+  const cat = await signUpNative("Cat");
+  const socket = await nativeSocket(ben.c);
+  let events = [];
+  socket.on("like_received", (e) => events.push(["like", e]));
+  socket.on("match_created", () => events.push(["match"]));
+  const swipe = (from, to, direction) => from.c.call("POST", "/api/swipes", { swipee_id: to.user.id, direction });
+  // Each step ends with an event of our own on the same socket, so everything before it has arrived.
+  const heard = async () => {
+    const marker = nextEvent(socket, "test_marker");
+    io.to(`user:${ben.user.id}`).emit("test_marker");
+    await marker;
+    const seen = events;
+    events = [];
+    return seen;
+  };
+
+  await swipe(ann, ben, "like");
+  assert.deepEqual(await heard(), [["like", { from_user_id: ann.user.id, direction: "like" }]]);
+
+  for (const direction of ["like", "super", "pass", "like"]) await swipe(ann, ben, direction);
+  assert.deepEqual(await heard(), [], "swiping again on the same member is not news");
+
+  await swipe(ben, ann, "like");
+  assert.deepEqual(await heard(), [["match"]]);
+  await swipe(ann, ben, "like");
+  assert.deepEqual(await heard(), [], "they already matched");
+
+  await swipe(ben, cat, "pass");
+  await swipe(cat, ben, "like");
+  assert.deepEqual(await heard(), [], "Ben passed on Cat, so Cat is not in his Likes You");
+  assert.deepEqual((await ben.c.call("GET", "/api/profiles/likes-you")).data, []);
+  socket.close();
+});
+
 test("web user and phone exchange messages in real time, both directions, no duplicates, history persists", async () => {
   const { a, b, matchId } = await matchedPair();
   const webSock = await webSocket(a.c);

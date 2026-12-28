@@ -3,7 +3,7 @@ const crypto = require("crypto");
 const db = require("./db");
 const logger = require("./logger");
 const { authenticateToken } = require("./auth");
-const { emitToMatch } = require("./realtime");
+const { emitToMatch, emitToUsers } = require("./realtime");
 const eligibility = require("./eligibility");
 
 const { visibleTo } = require("./demoAudience");
@@ -59,22 +59,25 @@ router.post("/", authenticateToken, eligibility.requireEligible, async (req, res
         if (refused) return { refused };
       }
 
-      await q(
+      const saved = await q(
         `INSERT INTO swipes (swiper_id, swipee_id, direction, message, encrypted)
          VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (swiper_id, swipee_id)
-         DO UPDATE SET direction = EXCLUDED.direction, message = EXCLUDED.message, encrypted = EXCLUDED.encrypted`,
+         DO UPDATE SET direction = EXCLUDED.direction, message = EXCLUDED.message, encrypted = EXCLUDED.encrypted
+         RETURNING (xmax = 0) AS is_new`, // xmax is 0 only on a row this statement inserted
         [swiper_id, swipee_id, direction, message, encrypted]
       );
 
       if (direction !== "like" && direction !== "super") return { activeMatch: null };
 
-      const mutual = await q(
-        `SELECT direction, message, encrypted FROM swipes
-         WHERE swiper_id = $1 AND swipee_id = $2 AND (direction = 'like' OR direction = 'super')`,
+      const theirs = await q(
+        "SELECT direction, message, encrypted FROM swipes WHERE swiper_id = $1 AND swipee_id = $2",
         [swipee_id, swiper_id]
       );
-      if (mutual.rows.length === 0) return { activeMatch: null };
+      // Announce a like only the first time, and only to someone who has not swiped yet: exactly the likes
+      // their Likes You list shows. Otherwise swiping again and again would send a notification each time.
+      if (theirs.rows.length === 0) return { activeMatch: null, announceLike: saved.rows[0].is_new };
+      if (theirs.rows[0].direction === "pass") return { activeMatch: null };
 
       // Sort user_a and user_b to ensure clean keys
       const user_a = swiper_id < swipee_id ? swiper_id : swipee_id;
@@ -104,8 +107,8 @@ router.post("/", authenticateToken, eligibility.requireEligible, async (req, res
       const other = await q("SELECT id, name, photos, birthdate, bio, is_online, " + publicKeysSql("p.id") + " AS public_keys FROM profiles p WHERE id = $1", [swipee_id]);
 
       // Opening messages from the swipe notes, the older note first
-      if (mutual.rows[0].message) {
-        await q("INSERT INTO messages (match_id, sender_id, body, encrypted) VALUES ($1, $2, $3, $4)", [match.id, swipee_id, mutual.rows[0].message, mutual.rows[0].encrypted]);
+      if (theirs.rows[0].message) {
+        await q("INSERT INTO messages (match_id, sender_id, body, encrypted) VALUES ($1, $2, $3, $4)", [match.id, swipee_id, theirs.rows[0].message, theirs.rows[0].encrypted]);
       }
       if (message) {
         await q("INSERT INTO messages (match_id, sender_id, body, encrypted) VALUES ($1, $2, $3, $4)", [match.id, swiper_id, message, encrypted]);
@@ -120,6 +123,11 @@ router.post("/", authenticateToken, eligibility.requireEligible, async (req, res
     // Tell both people only after the transaction committed
     if (outcome.match) {
       emitToMatch(req.app.get("socketio"), outcome.match, "match_created", { match_id: outcome.match.id });
+    } else if (outcome.announceLike) {
+      emitToUsers(req.app.get("socketio"), [swipee_id], "like_received", {
+        from_user_id: swiper_id,
+        direction,
+      });
     }
 
     res.status(200).json({ success: true, activeMatch: outcome.activeMatch });

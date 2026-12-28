@@ -14,6 +14,7 @@ import { clearToken, loadToken, peekTabToken, saveToken } from "./tokenStore";
 import { filterQuery, type DiscoveryFilters } from "./discovery";
 import { isMediaActive, MEDIA_LIFETIME_MS, uploadEphemeralMedia } from "./media";
 import { forgetKeys, readMessage, sealMessage, sealNote, useEncryption, usesCurrentKeys } from "./e2ee";
+import { useNotificationStore } from "./notificationStore";
 
 export { resolveMediaUrl };
 
@@ -1164,6 +1165,27 @@ export const useAppStore = create<AppState>()(
             // Reading the thread right now: tell the sender it's been seen
             if (get().activeThreadId === message.match_id) {
               get().markThreadRead(message.match_id);
+              return;
+            }
+            const me = get().user;
+            if (me && message.sender_id !== me.id) {
+              const match = get().matches.find((m) => m.id === message.match_id);
+              const notifStore = useNotificationStore.getState();
+              const { prefs } = notifStore.getAccountState(me.id);
+              let preview = message.kind === "image" ? "Sent you a photo" : "Sent you a new message";
+              if (prefs.showMessagePreview && message.kind !== "image") {
+                const { keys, trusted } = useEncryption.getState();
+                const plain = readMessage({ keys, trusted }, message, me.id, match?.other_user);
+                if (plain) preview = plain;
+              }
+              notifStore.pushLiveNotification(me.id, {
+                notificationId: `notif-msg-${message.id}`,
+                type: "message",
+                title: match?.other_user?.name || "New Message",
+                body: preview,
+                avatar: match?.other_user?.photos?.[0],
+                matchId: message.match_id,
+              });
             }
           });
 
@@ -1190,8 +1212,41 @@ export const useAppStore = create<AppState>()(
           });
 
           // A match was created (possibly by the other person): refresh the list
-          conn.on("match_created", () => {
-            get().fetchMatches();
+          conn.on("match_created", async (evt?: { match_id?: string }) => {
+            const existingIds = new Set(get().matches.map((m) => m.id));
+            await get().fetchMatches();
+            const me = get().user;
+            if (!me || conn !== socketConnection) return; // Signed out while the list was loading
+            const created = evt?.match_id
+              ? get().matches.find((m) => m.id === evt.match_id)
+              : get().matches.find((m) => !existingIds.has(m.id));
+            if (created && get().activeMatch?.match.id !== created.id) {
+              useNotificationStore.getState().pushLiveNotification(me.id, {
+                notificationId: `notif-match-${created.id}`,
+                type: "match",
+                title: created.other_user?.name || "New Match!",
+                body: "You matched! Tap to start chatting.",
+                avatar: created.other_user?.photos?.[0],
+                matchId: created.id,
+              });
+            }
+          });
+
+          // Someone liked your profile: refresh Likes You and notify in real time
+          conn.on("like_received", async (evt?: { from_user_id?: string; direction?: string }) => {
+            await get().fetchLikesYou();
+            const me = get().user;
+            if (!me || conn !== socketConnection) return;
+            const liker = evt?.from_user_id
+              ? get().likesYou.find((p) => p.id === evt.from_user_id)
+              : undefined;
+            useNotificationStore.getState().pushLiveNotification(me.id, {
+              notificationId: liker ? `notif-like-${liker.id}` : undefined,
+              type: "like",
+              title: liker?.name || "New Like",
+              body: evt?.direction === "super" ? "Super-liked your profile!" : "Liked your profile!",
+              avatar: liker?.photos?.[0],
+            });
           });
         }
 
