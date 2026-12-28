@@ -61,7 +61,7 @@ export function BioCoach({ bio, onPick }: { bio: string; onPick: (text: string) 
           {options.map(({ label, text }) => {
             const chosen = text === bio.trim();
             return (
-              <Pressable key={label} onPress={() => onPick(text)} accessibilityRole="radio" accessibilityState={{ checked: chosen }}
+              <Pressable key={label} onPress={() => onPick(text)} accessibilityRole="radio" aria-checked={chosen}
                 className={`rounded-2xl border px-4 py-3 mb-2 bg-bg-surface active:opacity-80 ${chosen ? "border-primary" : "border-white/10"}`}>
                 <Text className="text-[#A996FF] font-sansMedium text-[13px] mb-1">{label}</Text>
                 <Text className="text-white font-sans text-[15px] leading-[22px]">{text}</Text>

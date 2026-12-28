@@ -41,7 +41,7 @@ export function Icebreakers({ matchId, text, onPick }: { matchId: string; text: 
         </Pressable>
       ))}
       {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-      <Pressable onPress={suggest} disabled={loading} accessibilityRole="button" accessibilityState={{ disabled: loading, busy: loading }}
+      <Pressable onPress={suggest} disabled={loading} accessibilityRole="button" aria-busy={loading}
         style={({ pressed }) => [styles.button, pressed && styles.pressed]}>
         {loading ? <ActivityIndicator size="small" color="#A996FF" /> : <Sparkles size={18} color="#A996FF" />}
         <Text style={styles.buttonText}>{openers.length ? "Suggest others" : "Suggest an opener"}</Text>
