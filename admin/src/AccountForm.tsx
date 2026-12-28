@@ -55,21 +55,22 @@ export function AccountForm({ report, role, onSignedOut, onDone }: Props) {
   }
 
   return (
-    <section className="account">
-      <h2>The member's account</h2>
+    <section>
+      <h3>The member's account</h3>
       {report.history.length > 0 && (
         <ul className="history">
           {report.history.map((h) => (
             <li key={h.at + h.action}>
-              <strong>{ACCOUNT_EVENTS[h.action]}</strong> <span className="muted">{when(h.at)} by {h.by}</span>
-              <div className="quote">{h.note}</div>
+              <strong>{ACCOUNT_EVENTS[h.action]}</strong>
+              <p className="quote">{h.note}</p>
+              <p className="muted">{when(h.at)} by {h.by}</p>
             </li>
           ))}
         </ul>
       )}
       {choices.length === 0 ? <p className="muted">{whyNothing(report.reported.status)}</p> : (
         <form onSubmit={submit}>
-          <fieldset>
+          <fieldset className="choices">
             <legend className="sr-only">What to do</legend>
             {choices.map((c) => (
               <label key={c.label} className="choice">

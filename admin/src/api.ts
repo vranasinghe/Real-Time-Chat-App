@@ -3,6 +3,7 @@ export type Person = { id: string; name: string | null; status: string | null };
 export type AccountAction = "suspend" | "ban" | "reinstate";
 export type AccountEvent = "member_suspended" | "member_banned" | "member_reinstated";
 export type Outcome = "no_action" | "action_taken";
+export type Queue = "open" | "closed";
 
 export type ReportRow = {
   id: string;
@@ -61,8 +62,10 @@ export const api = {
   demoEnabled: () => call<{ enabled: boolean }>("GET", "/demo").then((r) => r.enabled, () => false),
   signInDemo: () => call<{ staff: Staff }>("POST", "/demo"),
   signOut: () => call<null>("POST", "/logout"),
-  reports: (status: "open" | "closed", offset: number) =>
+  reports: (status: Queue, offset: number) =>
     call<{ reports: ReportRow[]; total: number }>("GET", `/reports?status=${status}&offset=${offset}`),
+  total: (status: Queue) =>
+    call<{ total: number }>("GET", `/reports?status=${status}&limit=1`).then((r) => r.total),
   report: (id: string) => call<Report>("GET", `/reports/${encodeURIComponent(id)}`),
   resolve: (id: string, outcome: Outcome, note: string) =>
     call<{ ok: true }>("POST", `/reports/${encodeURIComponent(id)}/resolve`, { outcome, note }),

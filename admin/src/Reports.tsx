@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, type ReportRow, type Staff } from "./api";
-import { ReportDetail } from "./ReportDetail";
-import { OUTCOMES, REASONS, when } from "./words";
+import { api, ApiError, type Queue, type ReportRow, type Staff } from "./api";
+import { Icon } from "./icons";
+import { Avatar, ReportDetail } from "./ReportDetail";
+import { ago, OUTCOMES, REASONS, when } from "./words";
 
 // The open report is in the address (#<id>), so Back and reload work.
 const selectedId = () => window.location.hash.slice(1);
 
-export function Reports({ role, onSignedOut }: { role: Staff["role"]; onSignedOut: () => void }) {
-  const [status, setStatus] = useState<"open" | "closed">("open");
+type Props = { queue: Queue; role: Staff["role"]; onSignedOut: () => void; onLoaded: () => void };
+
+export function Reports({ queue, role, onSignedOut, onLoaded }: Props) {
   const [rows, setRows] = useState<ReportRow[] | null>(null);
   const [total, setTotal] = useState(0);
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState(selectedId);
   const latest = useRef(0);
 
@@ -23,64 +26,79 @@ export function Reports({ role, onSignedOut }: { role: Staff["role"]; onSignedOu
   const load = useCallback(async (offset: number) => {
     const request = ++latest.current;
     setError("");
+    setBusy(true);
     try {
-      const page = await api.reports(status, offset);
+      const page = await api.reports(queue, offset);
       if (request !== latest.current) return; // a newer request replaced this one
       setTotal(page.total);
       // Reports closed meanwhile shift the pages, so the same row can arrive twice.
       setRows((old) => offset === 0 || !old ? page.reports
         : [...old, ...page.reports.filter((r) => !old.some((o) => o.id === r.id))]);
+      onLoaded();
     } catch (err) {
       if (request !== latest.current) return;
-      if ((err as ApiError).status === 401) onSignedOut();
-      else setError((err as ApiError).message);
+      if ((err as ApiError).status === 401) return onSignedOut();
+      setError((err as ApiError).message);
     }
-  }, [status, onSignedOut]);
+    setBusy(false);
+  }, [queue, onSignedOut, onLoaded]);
 
-  useEffect(() => {
-    setRows(null);
-    load(0);
-  }, [load]);
+  useEffect(() => { load(0); }, [load]);
 
   return (
     <div className={selected ? "inbox reading" : "inbox"}>
-      <section className="list" aria-label="Reports">
-        <div className="tools">
-          {(["open", "closed"] as const).map((s) => (
-            <button key={s} aria-pressed={status === s} onClick={() => setStatus(s)}>{s === "open" ? "Open" : "Closed"}</button>
-          ))}
-          <button className="refresh" onClick={() => load(0)}>Refresh</button>
+      <section className="list" aria-label="Report list">
+        <div className="list-head">
+          <h1>{queue === "open" ? "Open reports" : "Closed reports"}</h1>
+          <button className="round" onClick={() => load(0)} disabled={busy} aria-label="Refresh" title="Refresh"><Icon name="refresh" /></button>
         </div>
         {error && <p className="error" role="alert">{error}</p>}
-        {!rows && !error && <p className="muted pad">Loading…</p>}
-        {rows?.length === 0 && <p className="muted pad">{status === "open" ? "No open reports." : "No closed reports yet."}</p>}
+        {!rows && !error && <div className="loading rows" role="status"><span className="sr-only">Loading…</span><i /><i /><i /><i /></div>}
+        {rows?.length === 0 && (
+          <div className="empty">
+            <Icon name="check" />
+            <strong>{queue === "open" ? "No open reports" : "No closed reports yet"}</strong>
+            <p>{queue === "open" ? "New reports from members appear here." : "A report moves here when someone closes it."}</p>
+          </div>
+        )}
         <ul>
           {rows?.map((r) => (
             <li key={r.id}>
               <a href={`#${r.id}`} aria-current={r.id === selected || undefined}>
-                <span className={r.reason === "underage" ? "reason urgent" : "reason"}>{REASONS[r.reason] ?? r.reason}</span>
-                <time dateTime={r.created_at}>{when(r.created_at)}</time>
-                <span className="about">
-                  {r.reported.name ?? "Deleted account"}
-                  {r.has_message && " · message"}
-                  {r.has_photo && " · private photo"}
-                  {r.outcome && ` · ${OUTCOMES[r.outcome].toLowerCase()}`}
+                <Avatar name={r.reported.name} />
+                <span className="name">{r.reported.name ?? "Deleted account"}</span>
+                <time dateTime={r.created_at} title={when(r.created_at)}>{ago(r.created_at)}</time>
+                <span className={r.reason === "underage" ? "reason urgent" : "reason"}>
+                  {r.reason === "underage" && <Icon name="alert" />}{REASONS[r.reason] ?? r.reason}
                 </span>
+                {(r.has_message || r.has_photo) && (
+                  <span className="has">
+                    {r.has_message && <span title="Includes a message"><Icon name="message" /><span className="sr-only">Includes a message</span></span>}
+                    {r.has_photo && <span title="Includes a private photo"><Icon name="image" /><span className="sr-only">Includes a private photo</span></span>}
+                  </span>
+                )}
+                {r.outcome && <span className="outcome">{OUTCOMES[r.outcome]}</span>}
               </a>
             </li>
           ))}
         </ul>
-        {rows && rows.length > 0 && (
-          <p className="muted pad">
-            {rows.length} of {total}{" "}
-            {rows.length < total && <button onClick={() => load(rows.length)}>Show more</button>}
-          </p>
+        {rows && rows.length < total && (
+          <div className="more">
+            <span>{rows.length} of {total}</span>
+            <button onClick={() => load(rows.length)} disabled={busy}>Show more</button>
+          </div>
         )}
       </section>
       <section className="detail" aria-label="Report">
         {selected
           ? <ReportDetail key={selected} id={selected} role={role} onSignedOut={onSignedOut} onClosed={() => load(0)} />
-          : <p className="center muted">Choose a report to read it.</p>}
+          : (
+            <div className="empty">
+              <Icon name={queue === "open" ? "inbox" : "archive"} />
+              <strong>Choose a report to read it</strong>
+              {queue === "open" && <p>Reports about someone who may be under 18 come first, then the oldest.</p>}
+            </div>
+          )}
       </section>
     </div>
   );

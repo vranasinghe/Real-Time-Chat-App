@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, type Staff } from "./api";
+import { Mark } from "./icons";
 
 export function SignIn({ notice, onSignedIn }: { notice: string; onSignedIn: (staff: Staff) => void }) {
   const [error, setError] = useState("");
@@ -51,15 +52,18 @@ export function SignIn({ notice, onSignedIn }: { notice: string; onSignedIn: (st
   if (demo === null) return null;
   return (
     <main className="sign-in">
-      <h1>Dateza staff</h1>
-      {(error || notice) && <p className={error ? "error" : "note"} role="alert">{error || notice}</p>}
-      {demo ? (
-        <>
-          <button className="primary" onClick={enterDemo} disabled={busy}>{busy ? "Signing in…" : "Continue as demo admin"}</button>
-          <p className="muted">No password or code. Works only on this computer, with its local database.</p>
-          <details><summary>Sign in with a staff account</summary>{form}</details>
-        </>
-      ) : form}
+      <div className="brand"><Mark /><strong>Dateza</strong></div>
+      <div className="panel">
+        <h1>Staff sign-in</h1>
+        {(error || notice) && <p className={error ? "error" : "note"} role="alert">{error || notice}</p>}
+        {demo ? (
+          <>
+            <button className="primary" onClick={enterDemo} disabled={busy}>{busy ? "Signing in…" : "Continue as demo admin"}</button>
+            <p className="muted">No password or code. Works only on this computer, with its local database.</p>
+            <details><summary>Sign in with a staff account</summary>{form}</details>
+          </>
+        ) : form}
+      </div>
     </main>
   );
 }
