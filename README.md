@@ -4,7 +4,7 @@ Dateza is a full-stack dating app for discovering profiles, matching through mut
 
 ## Try the two-device live demo
 
-[Open the configured Dateza web app](https://real-time-chat-app-tau-six.vercel.app/) · [Demo setup and behavior](docs/PRODUCTION_DEMO.md)
+[Open the configured Dateza web app](https://real-time-chat-app-mobile-nu.vercel.app/) · [Demo setup and behavior](docs/PRODUCTION_DEMO.md)
 
 When the deployment has **Live Demo** enabled, you can try a real chat without creating an account.
 
