@@ -1460,7 +1460,7 @@ test("the current migrations upgrade a pre-Phase-1 database without changing exi
       "015_discovery_filters.sql",
       "016_private_demo_rooms.sql",
       "017_private_photos.sql",
-      "018_demo_partner.sql", "019_end_to_end_encryption.sql", "020_admin.sql",
+      "018_demo_partner.sql", "019_end_to_end_encryption.sql", "020_admin.sql", "022_ai_usage.sql",
     ]);
     assert.deepEqual(await db.runMigrations({ dir: MIGRATIONS_DIR, targetPool: pool, databaseUrl, env }), [], "re-running changes nothing");
 
@@ -1511,7 +1511,7 @@ test("the current migrations upgrade a pre-Phase-1 database without changing exi
         "015_discovery_filters.sql",
         "016_private_demo_rooms.sql",
         "017_private_photos.sql",
-        "018_demo_partner.sql", "019_end_to_end_encryption.sql", "020_admin.sql",
+        "018_demo_partner.sql", "019_end_to_end_encryption.sql", "020_admin.sql", "022_ai_usage.sql",
       ]
     );
   });

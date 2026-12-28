@@ -58,7 +58,7 @@ State shape (returned by `GET`, by every successful `PATCH` and by `complete`):
                "relationship_intention": null, "photos": ["/api/images/<id>"], "interests": [],
                "bio": "", "height_cm": null, "min_age": null, "max_age": null },
   "email": { "address": "", "verified": false, "required": true, "delivery_available": true },
-  "consent": { "current_versions": { "terms": "draft-1", "privacy": "draft-1" }, "accepted": { "terms": true, "privacy": true } },
+  "consent": { "current_versions": { "terms": "draft-1", "privacy": "draft-2" }, "accepted": { "terms": true, "privacy": true } },
   "photos": { "minimum": 1, "recommended": 3, "maximum": 12 },
   "birthdate_locked": false, "underage": false,
   "missing": ["verify_email", "gender"], "can_complete": false,
@@ -116,6 +116,17 @@ Required to complete: consent accepted, name, verified e-mail (when verification
 - Once either person has a key, a plain-text message or note is refused with **400 `encryption_required`**. An envelope must name both people's current keys, otherwise **409 `key_changed`**: refresh and send again.
 - A report of an encrypted message may include `messageKey`. The server uses it to open only that message and stores the text with `opened: true`. A missing or wrong key still saves the report, with `opened: false`.
 - The server never receives a private key or a recovery code. Design: `docs/superpowers/specs/2026-12-28-end-to-end-encryption-design.md`.
+
+## AI writing help (`/api/ai`)
+
+| Method & path | Class | Notes |
+|---|---|---|
+| `GET /api/ai/status` | session | `{ enabled }`; false without `ANTHROPIC_API_KEY` |
+| `POST /api/ai/bio` `{ answers: [string, string], bio? }` | adult | `{ suggestions: [{ style: funny\|sincere\|short, text }] }`. One answer or the bio is needed, otherwise **400 `invalid_answers`** |
+| `POST /api/ai/icebreakers` `{ match_id }` | eligible | `{ suggestions: [string, string, string] }`; 404 unless the match is active and both members are eligible |
+
+- **429 `ai_limit`** after 10 requests per member or 500 for the whole app per day (UTC); failed provider calls count. **502 `ai_failed`**: no usable answer. **503 `ai_off`**: no key.
+- Openers use interests and shared languages only. Messages are never read or sent. Design: `docs/superpowers/specs/2026-12-28-ai-writing-help-design.md`.
 
 ## Images and misc
 

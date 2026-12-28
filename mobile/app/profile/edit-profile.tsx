@@ -8,6 +8,7 @@ import { PrivatePhotoAlbum } from "@/components/PrivatePhotoAlbum";
 import { usePrivatePhotosEnabled } from "@/lib/privatePhotos";
 import { PrimaryButton } from "@/components/PrimaryButton";
 import { TextField } from "@/components/TextField";
+import { BioCoach } from "@/components/BioCoach";
 import { pickProfileImage } from "@/lib/imagePicker";
 import { GENDER_LABELS, INTERESTED_IN_LABELS } from "@/lib/onboardingApi";
 import { ChoiceChips, ProfileDiscoveryFields, type ProfileDiscovery } from "@/components/ProfileDiscoveryFields";
@@ -130,6 +131,7 @@ export default function EditProfileScreen() {
             numberOfLines={4}
             style={{ height: 100, textAlignVertical: "top" }}
           />
+          <BioCoach bio={bio} onPick={setBio} />
 
           <TextField
             label="Email Address (cannot be changed here)"
