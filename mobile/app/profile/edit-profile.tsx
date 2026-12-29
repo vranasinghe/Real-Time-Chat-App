@@ -11,6 +11,10 @@ import { TextField } from "@/components/TextField";
 import { pickProfileImage } from "@/lib/imagePicker";
 import { GENDER_LABELS, INTERESTED_IN_LABELS } from "@/lib/onboardingApi";
 import { ChoiceChips, ProfileDiscoveryFields, type ProfileDiscovery } from "@/components/ProfileDiscoveryFields";
+import { ProfileAssistantCard } from "@/components/ProfileAssistantCard";
+import { FEATURES } from "@/lib/features";
+import { checkPhotoQuality } from "@/lib/ai";
+import { summarizePhotoQuality } from "@/lib/aiHelpers";
 
 export default function EditProfileScreen() {
   const { user, completeSetup, uploadPhoto } = useAppStore();
@@ -24,14 +28,36 @@ export default function EditProfileScreen() {
   const email = user?.email || ""; // shown for reference; changing the sign-in email is not supported yet
   const [gender, setGender] = useState(user?.gender ?? "");
   const [lookingFor, setLookingFor] = useState(user?.looking_for ?? "");
+  const [interests, setInterests] = useState<string[]>(user?.interests ?? []);
+  const [photoFeedback, setPhotoFeedback] = useState<{ blocking: boolean; headline: string; messages: string[] } | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const toggleInterest = (label: string) => {
+    setInterests((prev) =>
+      prev.includes(label) ? prev.filter((item) => item !== label) : [...prev, label].slice(0, 12)
+    );
+  };
 
   const handleChangePhoto = async () => {
     if (photoBusy) return;
     setPhotoBusy(true);
+    setPhotoFeedback(null);
     try {
       const asset = await pickProfileImage();
       if (!asset) return;
+      if (FEATURES.aiAssistant && asset.base64) {
+        try {
+          const quality = await checkPhotoQuality(asset.base64);
+          const summary = summarizePhotoQuality(quality);
+          setPhotoFeedback(summary);
+          if (summary.blocking) {
+            Alert.alert(summary.headline, summary.messages.join("\n"));
+            return;
+          }
+        } catch {
+          // Quality check failure never blocks normal photo upload
+        }
+      }
       const url = await uploadPhoto({ uri: asset.uri, base64: asset.base64 });
       // The new photo becomes the main one; the rest keep their order
       await completeSetup({ photos: [url, ...(user?.photos ?? []).filter((p) => p !== url)] });
@@ -53,6 +79,7 @@ export default function EditProfileScreen() {
       await completeSetup({
         name,
         bio,
+        interests,
         ...(gender ? { gender } : {}),
         ...(lookingFor ? { looking_for: lookingFor } : {}),
         ...details,
@@ -111,6 +138,23 @@ export default function EditProfileScreen() {
           </Pressable>
         </View>
 
+        {photoFeedback ? (
+          <View
+            className="mb-4 rounded-xl px-4 py-3 border"
+            style={{
+              backgroundColor: photoFeedback.blocking ? "rgba(255,46,110,0.12)" : "rgba(124,92,255,0.12)",
+              borderColor: photoFeedback.blocking ? "rgba(255,46,110,0.35)" : "rgba(199,184,255,0.3)",
+            }}
+          >
+            <Text className="text-white text-xs font-bold mb-1">{photoFeedback.headline}</Text>
+            {photoFeedback.messages.map((msg, i) => (
+              <Text key={i} className="text-xs" style={{ color: "#D6CEE8" }}>
+                • {msg}
+              </Text>
+            ))}
+          </View>
+        ) : null}
+
         {/* Fields */}
         <View className="flex-1 space-y-4">
           <TextField
@@ -130,6 +174,43 @@ export default function EditProfileScreen() {
             numberOfLines={4}
             style={{ height: 100, textAlignVertical: "top" }}
           />
+
+          {interests.length > 0 ? (
+            <View className="mt-2 mb-1">
+              <Text className="text-xs font-semibold mb-2" style={{ color: "#B9AECE" }}>
+                Selected Interests (tap to remove)
+              </Text>
+              <View className="flex-row flex-wrap gap-2">
+                {interests.map((item) => (
+                  <Pressable
+                    key={item}
+                    onPress={() => toggleInterest(item)}
+                    className="px-3 py-1.5 rounded-full"
+                    style={{
+                      backgroundColor: "rgba(124,92,255,0.25)",
+                      borderWidth: 1,
+                      borderColor: "#7C5CFF",
+                    }}
+                  >
+                    <Text className="text-white text-xs font-semibold">{item} ×</Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+          ) : null}
+
+          {FEATURES.aiAssistant ? (
+            <ProfileAssistantCard
+              bio={bio}
+              interests={interests}
+              languages={details.languages ?? []}
+              city={details.city ?? ""}
+              relationshipIntention={details.relationship_intention ?? null}
+              photosCount={user?.photos?.length ?? 0}
+              onApplyBioDraft={(draft) => setBio(draft)}
+              onToggleInterest={toggleInterest}
+            />
+          ) : null}
 
           <TextField
             label="Email Address (cannot be changed here)"

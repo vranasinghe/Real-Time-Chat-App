@@ -58,10 +58,15 @@ export function Reports({ role, onSignedOut }: { role: Staff["role"]; onSignedOu
           {rows?.map((r) => (
             <li key={r.id}>
               <a href={`#${r.id}`} aria-current={r.id === selected || undefined}>
-                <span className={r.reason === "underage" ? "reason urgent" : "reason"}>{REASONS[r.reason] ?? r.reason}</span>
+                <span className={r.reason === "underage" || r.severity === "critical" || r.severity === "high" ? "reason urgent" : "reason"}>
+                  {REASONS[r.reason] ?? r.reason}
+                  {r.severity ? ` [${r.severity}]` : ""}
+                </span>
                 <time dateTime={r.created_at}>{when(r.created_at)}</time>
                 <span className="about">
                   {r.reported.name ?? "Deleted account"}
+                  {r.case_status && r.case_status !== "open" && r.case_status !== "closed" && ` · ${r.case_status.replace("_", " ")}`}
+                  {r.assignee_email && ` · ${r.assignee_email}`}
                   {r.has_message && " · message"}
                   {r.has_photo && " · private photo"}
                   {r.outcome && ` · ${OUTCOMES[r.outcome].toLowerCase()}`}

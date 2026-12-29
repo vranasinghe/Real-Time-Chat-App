@@ -5,9 +5,13 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
+    "worker": "node worker.js",
     "dev": "node --watch index.js",
-    "test": "node --test test/session.test.js test/units.test.js test/showcase.test.js test/dbSafety.test.js test/demoConfig.test.js test/demoSession.test.js test/age.test.js test/eligibility.test.js test/oauth.test.js test/messageEnvelope.test.js test/admin.test.js",
-    "test:integration": "node --test --test-concurrency=1 test/integration.test.js test/admin.integration.test.js",
+    "test": "node --test test/session.test.js test/units.test.js test/showcase.test.js test/dbSafety.test.js test/demoConfig.test.js test/demoSession.test.js test/age.test.js test/eligibility.test.js test/oauth.test.js test/messageEnvelope.test.js test/admin.test.js test/recommendations.test.js test/recommendationEval.test.js test/voiceNotes.test.js test/ai.test.js test/safetyModeration.test.js test/notifications.test.js test/calls.test.js test/scalability.test.js",
+    "test:integration": "node --test --test-concurrency=1 test/integration.test.js test/admin.integration.test.js test/security.integration.test.js test/recommendations.integration.test.js test/recommendationEval.integration.test.js test/messaging.integration.test.js test/voice.integration.test.js test/ai.integration.test.js test/safetyModeration.integration.test.js test/notifications.integration.test.js test/calls.integration.test.js test/scalability.integration.test.js test/privatePhotoGrants.integration.test.js",
+    "eval:recommendations": "node scripts/run-rec-eval.js",
+    "eval:ai": "node scripts/run-ai-eval.js",
+    "eval:safety": "node scripts/run-safety-eval.js",
     "test:session": "node --test test/session.test.js",
     "test:chat": "node test/chat.e2e.js",
     "test:images": "node test/images.e2e.js",
@@ -17,6 +21,7 @@
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
+    "cloudinary": "^2.12.1",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",

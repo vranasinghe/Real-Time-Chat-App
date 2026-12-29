@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const vectors = require("./fixtures/e2ee-vectors.json");
-const { envelopeKeys, maxEnvelopeLength, messageContext, noteContext, openWithMessageKey } = require("../messageEnvelope");
+const { envelopeKeys, maxEnvelopeLength, messageContext, messageEditContext, messageContextFor, noteContext, openWithMessageKey } = require("../messageEnvelope");
 const { sealForTest, newPublicKey } = require("./sealForTest");
 
 test("a revealed key opens exactly the message the app locked", () => {
@@ -37,4 +37,14 @@ test("the longest allowed text fits in the longest allowed envelope, in any scri
   for (const text of ["x".repeat(2000), "ක".repeat(2000), "💜".repeat(1000)]) {
     assert.ok(sealForTest(newPublicKey(), newPublicKey(), text, "c").envelope.length <= maxEnvelopeLength(2000));
   }
+});
+
+test("versioned messageEditContext binds edited envelopes to their edit_version", () => {
+  const msg = { match_id: "m1", sender_id: "u1", kind: "text", client_id: "00000000-0000-4000-8000-000000000001" };
+  assert.equal(messageContextFor({ ...msg, edit_version: 0 }), messageContext(msg));
+  assert.equal(messageContextFor({ ...msg, edit_version: 1 }), messageEditContext(msg, 1));
+  const { envelope, messageKey } = sealForTest(newPublicKey(), newPublicKey(), "Edited text", messageEditContext(msg, 1));
+  assert.equal(openWithMessageKey(envelope, messageKey, messageContextFor({ ...msg, edit_version: 1 })), "Edited text");
+  assert.equal(openWithMessageKey(envelope, messageKey, messageContextFor({ ...msg, edit_version: 0 })), null);
+  assert.equal(openWithMessageKey(envelope, messageKey, messageContextFor({ ...msg, edit_version: 2 })), null);
 });

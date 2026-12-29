@@ -26,6 +26,12 @@ function envelopeKeys(text) {
 
 const messageContext = (message) =>
   JSON.stringify(["dateza-message", message.match_id, message.sender_id, message.kind, message.client_id]);
+const messageEditContext = (message, editVersion) =>
+  JSON.stringify(["dateza-message-edit", message.match_id, message.sender_id, message.kind, message.client_id, editVersion]);
+const messageContextFor = (message) =>
+  Number.isInteger(message.edit_version) && message.edit_version > 0
+    ? messageEditContext(message, message.edit_version)
+    : messageContext(message);
 const noteContext = (senderId, recipientId) => JSON.stringify(["dateza-note", senderId, recipientId]);
 
 /** Opens one envelope with the key a member revealed. Returns null if the key is not the one it was locked with. */
@@ -44,4 +50,4 @@ function openWithMessageKey(text, messageKey, context) {
   }
 }
 
-module.exports = { PUBLIC_KEY, envelopeKeys, maxEnvelopeLength, messageContext, noteContext, openWithMessageKey };
+module.exports = { PUBLIC_KEY, envelopeKeys, maxEnvelopeLength, messageContext, messageEditContext, messageContextFor, noteContext, openWithMessageKey };

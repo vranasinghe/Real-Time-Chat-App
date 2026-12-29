@@ -1,10 +1,18 @@
-import React, { useState } from "react";
-import { View, Text, Pressable, ScrollView, StyleSheet, ActivityIndicator, useWindowDimensions } from "react-native";
+import React, { useEffect, useState } from "react";
+import { View, Text, Pressable, ScrollView, StyleSheet, ActivityIndicator, useWindowDimensions, Linking, Platform } from "react-native";
 import { Image } from "expo-image";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
+import { Shield, UserCheck } from "lucide-react-native";
 import { useAppStore } from "@/lib/store";
 import Svg, { Path } from "react-native-svg";
+
+function getStaffPortalUrl(): string | null {
+  const configured = (process.env.EXPO_PUBLIC_ADMIN_URL || "").trim().replace(/\/$/, "");
+  if (configured) return configured;
+  if (__DEV__ && Platform.OS === "web") return "http://localhost:5174";
+  return null;
+}
 
 const GoogleIcon = () => (
   <Svg width={20} height={20} viewBox="0 0 24 24">
@@ -36,9 +44,19 @@ const FacebookIcon = () => (
 
 export default function GetStartedScreen() {
   const signInWithGoogle = useAppStore((state) => state.signInWithGoogle);
+  const getLiveDemoStatus = useAppStore((state) => state.getLiveDemoStatus);
   const { width, height } = useWindowDimensions();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [demoModeActive, setDemoModeActive] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    getLiveDemoStatus()
+      .then((s) => alive && setDemoModeActive(Boolean(s.enabled)))
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [getLiveDemoStatus]);
 
   const handleGoogleSignIn = async () => {
     setLoading(true);
@@ -57,6 +75,18 @@ export default function GetStartedScreen() {
       setError(e.message || "Google Sign-In failed. Please try again.");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const staffPortalUrl = getStaffPortalUrl();
+  const handleOpenStaffPortal = (role: "admin" | "staff") => {
+    if (!staffPortalUrl) return;
+    const query = demoModeActive ? `demo=${role}` : `role=${role}`;
+    const url = `${staffPortalUrl}?${query}`;
+    if (Platform.OS === "web" && typeof window !== "undefined") {
+      window.open(url, "_blank", "noopener,noreferrer");
+    } else {
+      void Linking.openURL(url);
     }
   };
 
@@ -157,6 +187,35 @@ export default function GetStartedScreen() {
           >
             <Text style={styles.signInText}>Try the live demo · Alex & Elena</Text>
           </Pressable>
+          {staffPortalUrl ? (
+            <View style={styles.staffSection}>
+              <View style={styles.divider}>
+                <View style={styles.rule} />
+                <Text style={styles.dividerText}>Admin &amp; Staff</Text>
+                <View style={styles.rule} />
+              </View>
+              <View style={styles.staffRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={demoModeActive ? "One-tap Admin Demo login" : "Open Admin Login portal"}
+                  onPress={() => handleOpenStaffPortal("admin")}
+                  style={({ pressed }) => [styles.staffButton, styles.adminButton, pressed && styles.pressed]}
+                >
+                  <Shield size={18} color="#7C5CFF" />
+                  <Text style={styles.staffButtonText}>{demoModeActive ? "Admin Demo" : "Admin Login"}</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={demoModeActive ? "One-tap Staff Demo login" : "Open Staff Login portal"}
+                  onPress={() => handleOpenStaffPortal("staff")}
+                  style={({ pressed }) => [styles.staffButton, pressed && styles.pressed]}
+                >
+                  <UserCheck size={18} color="#B9AECE" />
+                  <Text style={styles.staffButtonText}>{demoModeActive ? "Staff Demo" : "Staff Login"}</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
         </View>
 
       </ScrollView>
@@ -196,4 +255,22 @@ const styles = StyleSheet.create({
   dividerText: { color: colors.secondary, fontFamily: "Inter_400Regular", fontSize: 13 },
   pressed: { opacity: 0.72 },
   error: { color: colors.error, fontFamily: "Inter_400Regular", fontSize: 14, lineHeight: 22, marginTop: 16 },
+  staffSection: { marginTop: 8 },
+  staffRow: { flexDirection: "row", gap: 12 },
+  staffButton: {
+    flex: 1,
+    minHeight: 48,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  adminButton: { borderColor: colors.primary },
+  staffButtonText: { fontFamily: "Inter_600SemiBold", fontSize: 14, color: colors.text },
 });

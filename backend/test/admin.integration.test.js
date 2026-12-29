@@ -231,7 +231,8 @@ test("open reports: underage first, then oldest first, without demo or closed on
   assert.ok(at(underage) >= 0 && at(underage) < at(older) && at(older) < at(newer));
   assert.deepEqual([at(demo), at(closed)], [-1, -1]);
   assert.deepEqual(res.data.reports[at(older)], {
-    id: older.id, reason: "harassment", created_at: "2020-01-01T00:00:00.000Z", reviewed_at: null, outcome: null,
+    id: older.id, reason: "harassment", severity: "medium", case_status: "open", assigned_to: null, assignee_email: null,
+    created_at: "2020-01-01T00:00:00.000Z", reviewed_at: null, outcome: null,
     reported: { id: older.reported.id, name: "Reported", status: "active" }, has_message: false, has_photo: false,
   });
   assert.equal(res.data.total, ids.length);
@@ -353,6 +354,11 @@ test("closing a report records who, what and why, once", async () => {
 // ---- acting on the account ---------------------------------------------------------------------
 
 const act = (staff, r, action, body) => call("POST", `/reports/${r.id}/${action}`, { cookie: staff.cookie, body });
+// Helper for multi-action tests running within the same 30s TOTP window: simulates the next TOTP window cleanly.
+async function freshStepUp(staff) {
+  await db.query("UPDATE admin_users SET totp_last_step = NULL WHERE id = $1", [staff.id]);
+  return codeFor(staff, 1);
+}
 const account = async (r) => (await db.query("SELECT status, suspended_until, token_version FROM profiles WHERE id = $1", [r.reported.id])).rows[0];
 const detailOf = async (staff, r) => (await call("GET", `/reports/${r.id}`, { cookie: staff.cookie })).data;
 
@@ -405,10 +411,10 @@ test("only an admin can ban or reinstate", async () => {
   assert.equal((await account(r)).status, "active");
 
   assert.equal((await act(moderator, r, "suspend", { days: 30, note: "Threats" })).status, 200);
-  assert.equal((await act(moderator, r, "reinstate", { note: "x" })).status, 403);
-  assert.equal((await act(admin, r, "ban", { note: "Repeated threats" })).status, 200);
+  assert.equal((await act(moderator, r, "reinstate", { note: "x", code: await freshStepUp(moderator) })).status, 403);
+  assert.equal((await act(admin, r, "ban", { note: "Repeated threats", code: await freshStepUp(admin) })).status, 200);
   assert.deepEqual([(await account(r)).status, (await account(r)).suspended_until], ["banned", null]);
-  assert.equal((await act(admin, r, "reinstate", { note: "Mistaken identity" })).status, 200);
+  assert.equal((await act(admin, r, "reinstate", { note: "Mistaken identity", code: await freshStepUp(admin) })).status, 200);
   assert.equal((await account(r)).status, "active");
   assert.deepEqual((await detailOf(admin, r)).history.map((h) => [h.action, h.by]), [
     ["member_reinstated", admin.email], ["member_banned", admin.email], ["member_suspended", moderator.email],
@@ -420,14 +426,15 @@ test("an action that does not fit the account's state changes nothing", async ()
   const r = await report();
   const refuse = async (action, body) => {
     const before = await account(r);
-    const res = await act(admin, r, action, { note: "x", ...body });
+    const code = action === "suspend" ? undefined : await freshStepUp(admin);
+    const res = await act(admin, r, action, { note: "x", ...(code ? { code } : {}), ...body });
     assert.deepEqual([res.status, res.data.code], [409, "status_conflict"], action);
     assert.deepEqual(await account(r), before);
   };
   await refuse("reinstate");
   await act(admin, r, "suspend", { days: 30, note: "x" });
   await refuse("suspend", { days: 1 }); // otherwise anyone could shorten a suspension
-  await act(admin, r, "ban", { note: "x" });
+  await act(admin, r, "ban", { note: "x", code: await freshStepUp(admin) });
   await refuse("suspend", { days: 1 }); // otherwise a suspension could lift a ban
   await refuse("ban");
   for (const status of ["deleted", "pending_deletion"]) {
@@ -436,7 +443,7 @@ test("an action that does not fit the account's state changes nothing", async ()
   }
   const gone = await report();
   await db.query("DELETE FROM profiles WHERE id = $1", [gone.reported.id]);
-  assert.equal((await act(admin, gone, "ban", { note: "x" })).status, 409);
+  assert.equal((await act(admin, gone, "ban", { note: "x", code: await freshStepUp(admin) })).status, 409);
 });
 
 test("two people suspending at once: one succeeds", async () => {
@@ -461,9 +468,62 @@ test("an action needs a reason, a known duration, a real report and the dashboar
 test("a closed report still allows an action, so a mistake can be put right", async () => {
   const admin = await signedIn("admin");
   const r = await report();
-  await act(admin, r, "ban", { note: "x" });
+  await act(admin, r, "ban", { note: "x", code: await freshStepUp(admin) });
   await act(admin, r, "resolve", { outcome: "action_taken" });
-  assert.equal((await act(admin, r, "reinstate", { note: "Wrong person" })).status, 200);
+  assert.equal((await act(admin, r, "reinstate", { note: "Wrong person", code: await freshStepUp(admin) })).status, 200);
+});
+
+test("sensitive admin actions (ban, reinstate) require fresh single-use step-up TOTP and log failures", async () => {
+  const admin = await signedIn("admin");
+  const r = await report();
+
+  // Missing code or reusing the login TOTP code fails with 403 step_up_required
+  const missing = await act(admin, r, "ban", { note: "No code" });
+  assert.deepEqual([missing.status, missing.data.code], [403, "step_up_required"]);
+
+  const reusedLoginCode = await act(admin, r, "ban", { note: "Reused login code", code: codeFor(admin, 0) });
+  assert.deepEqual([reusedLoginCode.status, reusedLoginCode.data.code], [403, "step_up_required"]);
+  assert.equal((await account(r)).status, "active");
+
+  // Next single-use step succeeds once, and replaying that exact code immediately fails
+  const nextCode = codeFor(admin, 1);
+  assert.equal((await act(admin, r, "ban", { note: "Confirmed", code: nextCode })).status, 200);
+  const replayed = await act(admin, r, "reinstate", { note: "Replay attempt", code: nextCode });
+  assert.deepEqual([replayed.status, replayed.data.code], [403, "step_up_required"]);
+  assert.ok((await audit(admin.id)).some((e) => e.action === "step_up_failed"));
+});
+
+test("audit-events endpoint is admin-only and supports pagination and filtering", async () => {
+  const [moderator, admin] = [await signedIn("moderator"), await signedIn("admin")];
+  const modRes = await call("GET", "/audit-events", { cookie: moderator.cookie });
+  assert.deepEqual([modRes.status, modRes.data.code], [403, "admin_only"]);
+
+  const adminRes = await call("GET", "/audit-events?limit=10&action=login", { cookie: admin.cookie });
+  assert.equal(adminRes.status, 200);
+  assert.ok(adminRes.data.total >= 1);
+  assert.ok(adminRes.data.events.every((e) => e.action === "login" && e.staff_email));
+});
+
+test("staff session revocation requires step-up TOTP and enforces admin RBAC for revoking other staff", async () => {
+  const [moderator, admin] = [await signedIn("moderator"), await signedIn("admin")];
+
+  // Moderator cannot revoke another staff member's sessions
+  const cross = await call("POST", "/sessions/revoke-all", {
+    cookie: moderator.cookie,
+    body: { staff_id: admin.id, code: codeFor(moderator, 1) },
+  });
+  assert.deepEqual([cross.status, cross.data.code], [403, "admin_only"]);
+
+  // Admin can revoke moderator's sessions with step-up TOTP
+  const revokedMod = await call("POST", "/sessions/revoke-all", {
+    cookie: admin.cookie,
+    body: { staff_id: moderator.id, code: codeFor(admin, 1) },
+  });
+  assert.equal(revokedMod.status, 200);
+  assert.ok(revokedMod.data.revoked >= 1);
+  const modAfter = await call("GET", "/me", { cookie: moderator.cookie });
+  assert.equal(modAfter.status, 401);
+  assert.match(modAfter.cookie || "", /dateza_staff=;/i, "expired/revoked staff cookie is cleared on 401");
 });
 
 // ---- the record --------------------------------------------------------------------------------

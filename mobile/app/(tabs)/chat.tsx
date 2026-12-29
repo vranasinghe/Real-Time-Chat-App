@@ -1,17 +1,23 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { View, Text, Pressable, ScrollView, Image, StyleSheet, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router, useFocusEffect } from "expo-router";
+import { Search } from "lucide-react-native";
 import { useAppStore, Match, Message } from "@/lib/store";
 import { useReadMessage } from "@/lib/e2ee/hooks";
 import { EncryptionReminder } from "@/components/EncryptionNotice";
 import Animated, { FadeInDown, FadeInRight, LinearTransition } from "react-native-reanimated";
 
 
-type FilterTab = "All" | "Unread" | "Groups";
+type FilterTab = "All" | "Unread";
 
 export default function ConversationsScreen() {
-  const { matches, messages, user, fetchMatches } = useAppStore();
+  // Fine-grained selectors avoid re-rendering Chats on unrelated discovery/story/profile updates
+  const matches = useAppStore((s) => s.matches);
+  const messages = useAppStore((s) => s.messages);
+  const typingByMatch = useAppStore((s) => s.typingByMatch);
+  const user = useAppStore((s) => s.user);
+  const fetchMatches = useAppStore((s) => s.fetchMatches);
   const readMessage = useReadMessage();
   const [activeTab, setActiveTab] = useState<FilterTab>("All");
 
@@ -23,70 +29,95 @@ export default function ConversationsScreen() {
   );
 
   // Server-provided last message (live backend) or the newest local one (demo / just sent)
-  const getLastMessage = (matchId: string): Message | null => {
-    const match = matches.find((m) => m.id === matchId);
-    const local = messages.filter((m) => m.match_id === matchId);
-    const newestLocal = local.length ? local[local.length - 1] : null;
-    const fromServer = match?.last_message ?? null;
-    if (!fromServer) return newestLocal;
-    if (!newestLocal) return fromServer;
-    return new Date(newestLocal.created_at).getTime() >= new Date(fromServer.created_at).getTime()
-      ? newestLocal
-      : fromServer;
-  };
+  const getLastMessage = useCallback(
+    (matchId: string): Message | null => {
+      const match = matches.find((m) => m.id === matchId);
+      const local = messages.filter((m) => m.match_id === matchId);
+      const newestLocal = local.length ? local[local.length - 1] : null;
+      const fromServer = match?.last_message ?? null;
+      if (!fromServer) return newestLocal;
+      if (!newestLocal) return fromServer;
+      return new Date(newestLocal.created_at).getTime() >= new Date(fromServer.created_at).getTime()
+        ? newestLocal
+        : fromServer;
+    },
+    [matches, messages]
+  );
 
-  const handleMatchClick = (match: Match) => {
+  const handleMatchClick = useCallback((match: Match) => {
     router.push({ pathname: "/chat-thread", params: { matchId: match.id } });
-  };
+  }, []);
 
-  /* Merge real matches into display-ready chat items and deduplicate by other user's ID */
-  const seenUserIds = new Set<string>();
-  const realChats: any[] = [];
+  /* Memoize derived conversation list and new-match bubbles to keep tab transitions smooth */
+  const { realChats, newMatches } = useMemo(() => {
+    const seenUserIds = new Set<string>();
+    const chats: {
+      id: string;
+      name: string;
+      image: string;
+      lastMsg: string;
+      isTyping: boolean;
+      isOnline: boolean;
+      isOutgoing: boolean;
+      unread: number;
+      time: string;
+      matchRef: Match;
+    }[] = [];
 
-  const matchesWithLastMsg = matches
-    .filter((m) => getLastMessage(m.id))
-    .map((match) => {
-      const last = getLastMessage(match.id)!;
-      return { match, last };
-    })
-    .sort((a, b) => new Date(b.last.created_at).getTime() - new Date(a.last.created_at).getTime());
+    const matchesWithLastMsg = matches
+      .filter((m) => getLastMessage(m.id))
+      .map((match) => ({ match, last: getLastMessage(match.id)! }))
+      .sort((a, b) => new Date(b.last.created_at).getTime() - new Date(a.last.created_at).getTime());
 
-  for (const item of matchesWithLastMsg) {
-    const otherUserId = item.match.other_user?.id;
-    if (otherUserId) {
-      if (seenUserIds.has(otherUserId)) continue;
-      seenUserIds.add(otherUserId);
+    for (const item of matchesWithLastMsg) {
+      const otherUserId = item.match.other_user?.id;
+      if (otherUserId) {
+        if (seenUserIds.has(otherUserId)) continue;
+        seenUserIds.add(otherUserId);
+      }
+
+      const isOutgoing = item.last.sender_id === user?.id;
+      const isPartnerTyping = !!typingByMatch[item.match.id];
+      const previewBody = isPartnerTyping
+        ? "Typing…"
+        : item.last.deleted_at
+          ? "Message deleted"
+          : (isOutgoing ? "You: " : "") +
+            (item.last.kind === "image"
+              ? "Photo"
+              : item.last.kind === "voice"
+                ? "Voice message"
+                : readMessage(item.last, item.match.other_user) ?? "Locked message");
+      chats.push({
+        id: item.match.id,
+        name: item.match.other_user?.name ?? "Match",
+        image: item.match.other_user?.photos[0] ?? "",
+        lastMsg: previewBody,
+        isTyping: isPartnerTyping,
+        isOnline: item.match.other_user?.is_online ?? false,
+        isOutgoing,
+        unread: item.match.unread_count ?? 0,
+        time: new Date(item.last.created_at).toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+        matchRef: item.match,
+      });
     }
 
-    const isOutgoing = item.last.sender_id === user?.id;
-    realChats.push({
-      id: item.match.id,
-      name: item.match.other_user?.name ?? "Match",
-      image: item.match.other_user?.photos[0] ?? "",
-      lastMsg: (isOutgoing ? "You: " : "") + (item.last.kind === "image" ? "Photo" : readMessage(item.last, item.match.other_user) ?? "Locked message"),
-      isOnline: item.match.other_user?.is_online ?? false,
-      isOutgoing,
-      unread: item.match.unread_count ?? 0,
-      time: new Date(item.last.created_at).toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
-      matchRef: item.match,
-    });
-  }
-
-  // Deduplicate new matches as well for the story avatar bubble strip
-  const newMatches: Match[] = [];
-  const seenNewUserIds = new Set<string>();
-  for (const match of matches) {
-    if (getLastMessage(match.id)) continue;
-    const otherUserId = match.other_user?.id;
-    if (otherUserId) {
-      if (seenNewUserIds.has(otherUserId) || seenUserIds.has(otherUserId)) continue;
-      seenNewUserIds.add(otherUserId);
+    const fresh: Match[] = [];
+    const seenNewUserIds = new Set<string>();
+    for (const match of matches) {
+      if (getLastMessage(match.id)) continue;
+      const otherUserId = match.other_user?.id;
+      if (otherUserId) {
+        if (seenNewUserIds.has(otherUserId) || seenUserIds.has(otherUserId)) continue;
+        seenNewUserIds.add(otherUserId);
+      }
+      fresh.push(match);
     }
-    newMatches.push(match);
-  }
+    return { realChats: chats, newMatches: fresh };
+  }, [matches, getLastMessage, user?.id, typingByMatch, readMessage]);
 
   const filteredChats =
     activeTab === "Unread"
@@ -98,7 +129,17 @@ export default function ConversationsScreen() {
       <View style={styles.container}>
 
         {/* ── Header ── */}
-        <Text style={styles.header}>Chats</Text>
+        <View style={styles.headerRow}>
+          <Text style={styles.header}>Chats</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Search downloaded messages"
+            onPress={() => router.push("/search")}
+            style={styles.searchBtn}
+          >
+            <Search size={19} color="#FFFFFF" />
+          </Pressable>
+        </View>
         <EncryptionReminder />
 
         {/* ── Horizontal active-user story bubbles ── */}
@@ -140,9 +181,9 @@ export default function ConversationsScreen() {
           )}
         </ScrollView>
 
-        {/* ── Filter tabs: All / Unread / Groups ── */}
+        {/* ── Filter tabs: All / Unread ── */}
         <View style={styles.tabRow}>
-          {(["All", "Unread", "Groups"] as FilterTab[]).map((tab) => (
+          {(["All", "Unread"] as FilterTab[]).map((tab) => (
             <Pressable
               key={tab}
               onPress={() => setActiveTab(tab)}
@@ -194,7 +235,7 @@ export default function ConversationsScreen() {
                 {/* Text info */}
                 <View style={styles.chatInfo}>
                   <Text style={styles.chatName}>{chat.name}</Text>
-                  <Text style={styles.chatPreview} numberOfLines={1}>
+                  <Text style={[styles.chatPreview, chat.isTyping && styles.chatPreviewTyping]} numberOfLines={1}>
                     {chat.lastMsg}
                   </Text>
                 </View>
@@ -239,11 +280,26 @@ const styles = StyleSheet.create({
   },
 
   /* Header */
+  headerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 20,
+  },
   header: {
     color: "#FFFFFF",
     fontSize: 30,
     fontFamily: "SpaceGrotesk_700Bold",
-    marginBottom: 20,
+  },
+  searchBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: "#1B1035",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.08)",
+    alignItems: "center",
+    justifyContent: "center",
   },
 
   /* Stories */
@@ -344,6 +400,10 @@ const styles = StyleSheet.create({
     color: "#9A8FB8",
     fontSize: 13,
     fontFamily: "Inter_400Regular",
+  },
+  chatPreviewTyping: {
+    color: "#C7B8FF",
+    fontFamily: "Inter_500Medium",
   },
 
   /* Meta: time + badge */

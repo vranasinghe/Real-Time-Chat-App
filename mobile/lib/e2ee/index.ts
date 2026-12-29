@@ -8,8 +8,8 @@ import { ApiError, apiJson } from "../api";
 import type { Message } from "../types";
 import { openAccount, resetAccount, restoreAccount, type Account, type AccountDeps } from "./account";
 import {
-  conversationKey, messageContext, normalizeRecoveryCode, noteContext, openText, parseEnvelope, publicKeyOf, revealKey, safetyNumber,
-  sealPhoto, sealText,
+  conversationKey, messageContext, messageEditContext, normalizeRecoveryCode, noteContext, openText, parseEnvelope, publicKeyOf, revealKey, safetyNumber,
+  sealPhoto, sealText, sealVoice,
 } from "./core";
 import { openVault, type Trusted } from "./vault";
 
@@ -114,7 +114,11 @@ export const useEncryption = create<EncryptionState>()((set, get) => {
       return done;
     },
 
-    stop: () => { starting = null; set(OFF); },
+    stop: () => {
+      starting = null;
+      memo = { keys: null, privateKeys: new Map(), conversations: new Map(), texts: new Map() };
+      set(OFF);
+    },
 
     restore: async input => {
       const code = normalizeRecoveryCode(input);
@@ -203,11 +207,16 @@ function memoFor(keys: string[]) {
   return memo;
 }
 
-type StoredText = Pick<Message, "match_id" | "sender_id" | "kind" | "client_id" | "body">;
+type StoredText = Pick<Message, "match_id" | "sender_id" | "kind" | "client_id" | "body" | "edit_version" | "deleted_at">;
 
-const contextOf = (message: StoredText, recipientId: string) =>
+const contextOf = (message: StoredText, recipientId: string) => {
   // Only the note sent with a like has no client id.
-  message.client_id ? messageContext({ ...message, client_id: message.client_id }) : noteContext(message.sender_id, recipientId);
+  if (!message.client_id) return noteContext(message.sender_id, recipientId);
+  const ver = message.edit_version ?? 0;
+  return ver > 0
+    ? messageEditContext({ ...message, client_id: message.client_id }, ver)
+    : messageContext({ ...message, client_id: message.client_id });
+};
 
 /** Throws unless this device holds the member's key and trusts the other person's. */
 function unlock(state: Keys, message: StoredText, myId: string, partner: Partner) {
@@ -226,6 +235,7 @@ function unlock(state: Keys, message: StoredText, myId: string, partner: Partner
 
 /** The message's text, or null if it is locked and cannot be opened on this device. */
 export function readMessage(state: Keys, message: StoredText & { encrypted?: boolean }, myId: string | undefined, partner: Partner | undefined): string | null {
+  if (message.deleted_at) return "";
   if (!message.encrypted) return message.body;
   if (!myId || !partner) return null;
   try {
@@ -270,6 +280,14 @@ function seal(partner: Partner, name: string, text: string, context: string): st
 export const sealMessage = (message: Omit<StoredText, "body"> & { client_id: string }, partner: Partner, name: string, text: string) =>
   seal(partner, name, text, messageContext(message));
 
+export const sealMessageEdit = (
+  message: Omit<StoredText, "body"> & { client_id: string },
+  nextEditVersion: number,
+  partner: Partner,
+  name: string,
+  text: string
+) => seal(partner, name, text, messageEditContext(message, nextEditVersion));
+
 export const sealNote = (myId: string, partner: Partner, name: string, text: string) => seal(partner, name, text, noteContext(myId, partner.id));
 
 /** Whether a locked message still uses both people's current keys. If not, the server will not accept it. */
@@ -280,3 +298,4 @@ export function usesCurrentKeys(body: string, partner: Partner): boolean {
 }
 
 export const lockPhoto = (photo: Uint8Array) => sealPhoto(photo, random);
+export const lockVoice = (audio: Uint8Array) => sealVoice(audio, random);

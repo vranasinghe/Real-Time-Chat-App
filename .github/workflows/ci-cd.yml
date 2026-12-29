@@ -1,7 +1,17 @@
 name: CI/CD Pipeline
 
 # Node version comes from .nvmrc (22), the same major version Render uses (see render.yaml).
-# `npm run test:all` runs the same checks locally.
+# `npm run test:all` runs the same core checks locally.
+#
+# Gate classification (UPG-12):
+#   MANDATORY RELEASE GATES (must pass to merge/release):
+#     - backend-validation      (syntax checks, backend unit tests, deterministic AI/rec/safety evals)
+#     - backend-integration     (all 28 SQL migrations, 12 PostgreSQL integration suites, chat + image E2E)
+#     - mobile-validation       (E2EE & mobile unit tests, TypeScript strict check, ESLint --max-warnings 0, Expo Web export)
+#     - admin-validation        (Admin TypeScript + Vite production build)
+#     - dependency-policy-gate  (Zero critical production advisories across backend, mobile, admin)
+#   INFORMATIONAL CHECKS (continue-on-error: true — tracked for planned SDK/tooling upgrades):
+#     - dependency-audit        (Full vulnerability summary table posted to GITHUB_STEP_SUMMARY)
 
 on:
   push:
@@ -11,7 +21,7 @@ on:
 
 jobs:
   backend-validation:
-    name: Backend Validation
+    name: "[Mandatory] Backend Validation (Syntax, Unit Tests, Deterministic Evals)"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -28,16 +38,25 @@ jobs:
         working-directory: ./backend
         run: npm ci
 
-      - name: Check syntax
+      - name: Check syntax (API server and durable worker)
         working-directory: ./backend
-        run: node --check index.js
+        run: |
+          node --check index.js
+          node --check worker.js
 
-      - name: Unit tests (sessions, CSRF, sockets, validation, migration safety, showcase fixtures)
+      - name: Unit tests (19 suites — auth, E2EE, recommendations, voice, AI, safety, notifications, calls, scalability)
         working-directory: ./backend
         run: npm test
 
+      - name: Deterministic recommendation, AI, and safety evaluation suites
+        working-directory: ./backend
+        run: |
+          npm run eval:recommendations
+          npm run eval:ai
+          npm run eval:safety
+
   backend-integration:
-    name: Backend Integration Tests (real PostgreSQL)
+    name: "[Mandatory] Backend Integration, Migrations & E2E (Real PostgreSQL)"
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -61,15 +80,20 @@ jobs:
           cache-dependency-path: 'backend/package-lock.json'
       - working-directory: ./backend
         run: npm ci
-      - name: Integration tests
+      - name: PostgreSQL migrations & 12 integration test suites
         working-directory: ./backend
         env:
-          # A throwaway service container. The test file refuses any non-local database.
+          # A throwaway service container. The test runner refuses any non-local database.
           TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/dateza_test
         run: npm run test:integration
+      - name: End-to-end chat & image suite against isolated PostgreSQL
+        working-directory: ./backend
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/dateza_test
+        run: node scripts/run-e2e.js
 
   mobile-validation:
-    name: Mobile Validation (types, lint, web export)
+    name: "[Mandatory] Mobile & Web Validation (Unit Tests, Types, Lint, Web Export)"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -86,7 +110,7 @@ jobs:
         working-directory: ./mobile
         run: npm ci
 
-      - name: Unit tests (end-to-end encryption)
+      - name: Unit tests (E2EE, messaging, voice crypto, AI helpers, scam check, notifications, calls)
         working-directory: ./mobile
         run: npm test
 
@@ -106,7 +130,7 @@ jobs:
         run: npm run export:web
 
   admin-validation:
-    name: Admin Dashboard (types, build)
+    name: "[Mandatory] Admin Dashboard (Types & Build)"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -120,21 +144,32 @@ jobs:
       - working-directory: ./admin
         run: npm run build
 
-  dependency-audit:
-    name: Dependency Vulnerability Report (informational)
+  dependency-policy-gate:
+    name: "[Mandatory] Critical Production Dependency Policy"
     runs-on: ubuntu-latest
-    # Reports only. Many advisories need breaking upgrades (Expo SDK, React Native tooling) that
-    # are planned separately, so this job never fails the pipeline.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+      - name: Fail if any critical advisory affects production dependencies
+        run: node scripts/audit-report.js --fail-on=critical
+
+  dependency-audit:
+    name: "[Informational] Dependency Vulnerability Summary"
+    runs-on: ubuntu-latest
+    # Informational only. High/moderate advisories in transitive Expo/RN tooling are tracked
+    # for coordinated SDK upgrades rather than forced breaking updates.
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version-file: '.nvmrc'
-      - name: Report vulnerabilities (backend and mobile, all and production-only)
+      - name: Report vulnerabilities (backend, mobile, admin — all and production-only)
         run: |
           {
-            echo '### npm audit (report only)'
+            echo '### npm audit (informational summary)'
             echo '```'
             npm run --silent audit:report
             echo '```'

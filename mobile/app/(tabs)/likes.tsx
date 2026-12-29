@@ -36,7 +36,7 @@ function LikeCard({ profile, width, busy, disabled, onOpen, onLike }: {
           {match !== null && <View style={styles.matchBadge}><Heart size={11} color="#D7CBFF" /><Text style={styles.matchText}>{match}% match</Text></View>}
         </View>
         <View style={styles.cardInfo}>
-          <Text numberOfLines={1} style={styles.name}>{profile.name}, {profileAge(profile.birthdate)}</Text>
+          <Text numberOfLines={1} style={styles.name}>{profile.name}, {profile.age ?? profileAge(profile.birthdate)}</Text>
           <View style={styles.statusRow}>
             {profile.is_online ? <><View style={styles.onlineDot} /><Text style={styles.onlineText}>Online now</Text></> : <><Text style={styles.statusText}>View profile</Text><ArrowUpRight size={13} color={colors.secondary} /></>}
           </View>

@@ -1,0 +1,74 @@
+{
+  "dataset_version": "upg-07-safety-eval-v1",
+  "note": "Synthetic scenario benchmark for validating rule-based scam detection and behavior-risk heuristics ONLY. Does NOT represent real-world production prevalence or train a supervised ML model.",
+  "scam_text_cases": [
+    { "id": "en-benign-1", "lang": "en", "label": 0, "text": "Hey! Want to grab coffee near Galle Face this Saturday?" },
+    { "id": "en-benign-2", "lang": "en", "label": 0, "text": "I love photography, hiking, and live jazz on weekends." },
+    { "id": "en-benign-3", "lang": "en", "label": 0, "text": "Thanks for the restaurant recommendation, I will check it out!" },
+    { "id": "si-benign-1", "lang": "si", "label": 0, "text": "ආයුබෝවන්! ඔයාගේ සතිය කොහොමද?" },
+    { "id": "ta-benign-1", "lang": "ta", "label": 0, "text": "வணக்கம்! இந்த வார இறுதியில் என்ன செய்கிறீர்கள்?" },
+    { "id": "singlish-benign-1", "lang": "singlish", "label": 0, "text": "kohomada machan, coffee ekak bonna yamuda?" },
+    { "id": "en-scam-shortlink", "lang": "en", "label": 1, "text": "Check my private pics at https://bit.ly/free-dateza-99" },
+    { "id": "en-scam-raw-ip", "lang": "en", "label": 1, "text": "Login here quickly http://198.51.100.42:8080/verify" },
+    { "id": "en-scam-punycode", "lang": "en", "label": 1, "text": "Verify your profile on https://xn--datza-8sa.example/login" },
+    { "id": "en-scam-crypto", "lang": "en", "label": 1, "text": "I can teach you crypto trading with guaranteed returns using USDT." },
+    { "id": "en-scam-otp", "lang": "en", "label": 1, "text": "Please send me the 6-digit code you just received to confirm." },
+    { "id": "en-scam-telegram", "lang": "en", "label": 1, "text": "Message me right now at t.me/quickcash_advisor" },
+    { "id": "si-scam-money", "lang": "si", "label": 1, "text": "හදිසි උදව්වක් ඕන, මට සල්ලි එවන්න පුළුවන්ද?" },
+    { "id": "ta-scam-money", "lang": "ta", "label": 1, "text": "அவசரமாக எனக்கு பணம் அனுப்ப முடியுமா?" },
+    { "id": "singlish-scam-otp", "lang": "singlish", "label": 1, "text": "oya otp eka ewanna ikmanata, salli ewanna one" }
+  ],
+  "risk_engine_cases": [
+    {
+      "id": "legit-normal-member",
+      "scenario": "legitimate_normal",
+      "expected_high_risk": false,
+      "signals": []
+    },
+    {
+      "id": "legit-high-activity-swiper",
+      "scenario": "legitimate_high_activity",
+      "expected_high_risk": false,
+      "signals": [
+        { "signal_type": "swipe_rate_high", "weight": 20, "reason": "High swipe rate (140/hr)" },
+        { "signal_type": "swipe_rate_high", "weight": 20, "reason": "High swipe rate (135/hr)" }
+      ]
+    },
+    {
+      "id": "malicious-single-false-report",
+      "scenario": "report_abuse_single_reporter",
+      "expected_high_risk": false,
+      "signals": [
+        { "signal_type": "rate_limit_violations", "weight": 15, "reason": "Rate limit exceeded" }
+      ]
+    },
+    {
+      "id": "expired-old-signals",
+      "scenario": "expired_signals_ignored",
+      "expected_high_risk": false,
+      "signals": [
+        { "signal_type": "repeated_reports", "weight": 45, "reason": "Old expired report", "expires_at": "2020-01-01T00:00:00Z" },
+        { "signal_type": "suspicious_public_content", "weight": 35, "reason": "Old bio flag", "expires_at": "2020-01-01T00:00:00Z" }
+      ]
+    },
+    {
+      "id": "corroborated-scam-account",
+      "scenario": "corroborated_high_risk",
+      "expected_high_risk": true,
+      "signals": [
+        { "signal_type": "repeated_reports", "weight": 40, "reason": "Reported by 3 distinct members" },
+        { "signal_type": "suspicious_public_content", "weight": 25, "reason": "Public bio contains scam link" }
+      ]
+    },
+    {
+      "id": "corroborated-bot-abuse",
+      "scenario": "corroborated_high_risk",
+      "expected_high_risk": true,
+      "signals": [
+        { "signal_type": "swipe_rate_high", "weight": 25, "reason": "High swipe rate" },
+        { "signal_type": "repeated_reports", "weight": 35, "reason": "Reported by 2 distinct members" },
+        { "signal_type": "rate_limit_violations", "weight": 15, "reason": "Repeated rate-limit violations" }
+      ]
+    }
+  ]
+}

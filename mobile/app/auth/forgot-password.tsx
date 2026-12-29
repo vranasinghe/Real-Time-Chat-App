@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { View, Text, Pressable, Alert, ScrollView } from "react-native";
+import { View, Text, Pressable, ScrollView } from "react-native";
 import { KeyboardAvoid } from "@/components/common/KeyboardAvoid";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
@@ -23,14 +23,8 @@ export default function ForgotPasswordScreen() {
     setLoading(true);
     try {
       await requestPasswordReset(emailOrPhone);
-      // The server answers the same whether or not the account exists
-      Alert.alert("Check your email", "If an account exists for that address, we sent a 6-digit code.", [
-        {
-          text: "OK",
-          onPress: () =>
-            router.push({ pathname: "/auth/reset-password", params: { email: emailOrPhone.trim() } }),
-        },
-      ]);
+      // The server answers the same whether or not the account exists; proceed directly (works on web and native)
+      router.push({ pathname: "/auth/reset-password", params: { email: emailOrPhone.trim() } });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not send the code.");
     } finally {

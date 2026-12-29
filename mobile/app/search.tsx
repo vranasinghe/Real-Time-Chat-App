@@ -1,232 +1,210 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { View, Text, Pressable, TextInput, ScrollView, Image } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
-import { ArrowLeft, Search, MoreHorizontal, Mic, Smile } from "lucide-react-native";
+import { ArrowLeft, Lock, MessageSquare, Search, X } from "lucide-react-native";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { useAppStore } from "@/lib/store";
-
-interface SearchItem {
-  id: string;
-  name: string;
-  avatar?: string;
-}
+import { useReadMessage } from "@/lib/e2ee/hooks";
+import { searchLocalMessages } from "@/lib/messageSearch";
 
 export default function SearchScreen() {
-  const { matches } = useAppStore();
+  const { matches, messages, user } = useAppStore();
+  const readMessage = useReadMessage();
   const [searchQuery, setSearchQuery] = useState("");
-
-  const suggestions = matches.map((m) => ({
-    id: m.id,
-    name: m.other_user?.name || "Someone",
-    avatar: m.other_user?.photos[0],
-  }));
-
-  const filteredSuggestions = suggestions.filter((s) =>
-    s.name.toLowerCase().includes(searchQuery.toLowerCase())
-  );
-
   const routerHook = useRouter();
 
   const handleBack = () => {
     if (routerHook.canGoBack()) {
       routerHook.back();
     } else {
-      routerHook.replace("/(tabs)");
+      routerHook.replace("/(tabs)/chat");
     }
   };
 
-  const renderRecentSearchRow = (item: SearchItem, index: number) => {
-    return (
-      <Animated.View
-        key={item.id}
-        entering={FadeInDown.delay(index * 50).springify()}
-        className="flex-row items-center justify-between bg-bg-surface/30 border border-white/5 p-4 rounded-2xl mb-3"
-      >
-        <View className="flex-row items-center flex-1">
-          <View className="w-12 h-12 rounded-full border border-white/10 overflow-hidden items-center justify-center bg-bg-surface mr-3.5">
-            {item.avatar ? (
-              <Image source={{ uri: item.avatar }} className="w-full h-full object-cover" />
-            ) : (
-              <Text className="text-white">U</Text>
-            )}
-          </View>
-          <Text className="text-white font-sans font-medium text-base">
-            {item.name}
-          </Text>
-        </View>
+  const trimmed = searchQuery.trim().toLowerCase();
 
-        <Pressable className="w-8 h-8 rounded-full items-center justify-center active:bg-white/5">
-          <MoreHorizontal size={20} color="#9A8FB8" />
-        </Pressable>
-      </Animated.View>
+  const matchingConversations = useMemo(() => {
+    const items = matches.map((m) => ({
+      id: m.id,
+      name: m.other_user?.name || "Match",
+      avatar: m.other_user?.photos?.[0],
+      city: m.other_user?.city ?? null,
+    }));
+    if (!trimmed) return items;
+    return items.filter(
+      (item) =>
+        item.name.toLowerCase().includes(trimmed) ||
+        (item.city && item.city.toLowerCase().includes(trimmed))
     );
-  };
+  }, [matches, trimmed]);
 
-  // Keyboard Rows data for Custom Mockup Keyboard
-  const kbRow1 = ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"];
-  const kbRow2 = ["A", "S", "D", "F", "G", "H", "J", "K", "L"];
-  const kbRow3 = ["Z", "X", "C", "V", "B", "N", "M"];
-
-  const handleKeypress = (key: string) => {
-    if (key === "space") {
-      setSearchQuery(prev => prev + " ");
-    } else if (key === "backspace") {
-      setSearchQuery(prev => prev.slice(0, -1));
-    } else {
-      setSearchQuery(prev => prev + key.toLowerCase());
-    }
-  };
+  const localMessageSearch = useMemo(
+    () => searchLocalMessages(searchQuery, matches, messages, readMessage),
+    [searchQuery, matches, messages, readMessage]
+  );
 
   return (
     <SafeAreaView className="flex-1 bg-bg-base">
-      
       {/* Header */}
       <View className="flex-row items-center justify-between px-4 py-3 border-b border-white/5">
         <Pressable
           onPress={handleBack}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
           hitSlop={{ top: 15, bottom: 15, left: 15, right: 15 }}
           className="w-10 h-10 rounded-full items-center justify-center active:bg-white/5"
         >
           <ArrowLeft size={24} color="#FFFFFF" />
         </Pressable>
-        <Text className="text-white font-sans font-bold text-lg text-center flex-1 pr-10">
-          Search
+        <Text className="text-white font-display font-bold text-lg text-center flex-1 pr-10">
+          Search Chats
         </Text>
         <View className="w-10" />
       </View>
 
-      <View className="flex-1 justify-between">
-        
-        {/* Upper Search Content */}
-        <ScrollView className="flex-1 px-4 py-4" showsVerticalScrollIndicator={false}>
-          
-          {/* Search Input field */}
-          <View className="flex-row items-center bg-bg-surface border border-white/5 px-4 py-3.5 rounded-2xl mb-6">
-            <Search size={18} color="#7C5CFF" />
-            <TextInput
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              placeholder="Search"
-              placeholderTextColor="#9A8FB8"
-              className="text-white font-sans text-[15px] ml-3.5 flex-1"
-              showSoftInputOnFocus={false} // Use our custom high-fidelity overlay keyboard on web
-            />
-          </View>
-
-          {/* Recent list row */}
-          <View className="flex-row justify-between items-center mb-4">
-            <Text className="text-text-secondary font-display text-[15px] font-bold">
-              Recent
-            </Text>
-            <Pressable>
-              <Text className="text-primary font-sans text-[12px] font-bold">
-                See All
-              </Text>
-            </Pressable>
-          </View>
-
-          {filteredSuggestions.map(renderRecentSearchRow)}
-          {filteredSuggestions.length === 0 && (
-            <View className="py-10 items-center justify-center">
-              <Text className="text-text-secondary font-sans text-center">
-                {searchQuery ? "No matches match your query." : "No matches to search yet."}
-              </Text>
-            </View>
-          )}
-        </ScrollView>
-
-        {/* High Fidelity Mock Keyboard Overlay (Custom Rendered for Pixel Perfect Web Preview) */}
-        <View className="w-full bg-[#150d2c]/90 border-t border-white/5 px-2 py-4 space-y-2">
-          
-          {/* Key Row 1 */}
-          <View className="flex-row justify-center space-x-1">
-            {kbRow1.map(k => (
-              <Pressable 
-                key={k} 
-                onPress={() => handleKeypress(k)}
-                className="flex-1 h-11 bg-[#251b47] rounded-lg items-center justify-center active:bg-[#7C5CFF]"
-              >
-                <Text className="text-white font-sans text-sm font-bold">{k}</Text>
-              </Pressable>
-            ))}
-          </View>
-
-          {/* Key Row 2 */}
-          <View className="flex-row justify-center space-x-1 px-3">
-            {kbRow2.map(k => (
-              <Pressable 
-                key={k} 
-                onPress={() => handleKeypress(k)}
-                className="flex-1 h-11 bg-[#251b47] rounded-lg items-center justify-center active:bg-[#7C5CFF]"
-              >
-                <Text className="text-white font-sans text-sm font-bold">{k}</Text>
-              </Pressable>
-            ))}
-          </View>
-
-          {/* Key Row 3 */}
-          <View className="flex-row justify-center items-center space-x-1.5">
-            {/* Shift Key */}
-            <Pressable className="w-10 h-11 bg-[#32265d] rounded-lg items-center justify-center active:bg-[#7C5CFF]">
-              <Text className="text-white text-base">⬆</Text>
-            </Pressable>
-
-            {kbRow3.map(k => (
-              <Pressable 
-                key={k} 
-                onPress={() => handleKeypress(k)}
-                className="flex-1 h-11 bg-[#251b47] rounded-lg items-center justify-center active:bg-[#7C5CFF]"
-              >
-                <Text className="text-white font-sans text-sm font-bold">{k}</Text>
-              </Pressable>
-            ))}
-
-            {/* Backspace Key */}
-            <Pressable 
-              onPress={() => handleKeypress("backspace")}
-              className="w-10 h-11 bg-[#32265d] rounded-lg items-center justify-center active:bg-[#7C5CFF]"
+      <ScrollView
+        className="flex-1 px-4 py-4"
+        contentContainerStyle={{ paddingBottom: 40 }}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Real Native/Web Input Field */}
+        <View className="flex-row items-center bg-bg-surface border border-white/10 px-4 py-3.5 rounded-2xl mb-3">
+          <Search size={18} color="#7C5CFF" />
+          <TextInput
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            placeholder="Search matches or downloaded messages…"
+            placeholderTextColor="#9A8FB8"
+            className="text-white font-sans text-[15px] ml-3.5 flex-1 p-0"
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="search"
+          />
+          {searchQuery ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Clear search"
+              onPress={() => setSearchQuery("")}
+              hitSlop={10}
             >
-              <Text className="text-white text-xs font-bold">⌫</Text>
+              <X size={18} color="#9A8FB8" />
             </Pressable>
-          </View>
-
-          {/* Key Row 4 (Spacebar row) */}
-          <View className="flex-row justify-center items-center space-x-1.5 pt-1">
-            {/* Toggle numbers */}
-            <Pressable className="w-14 h-11 bg-[#32265d] rounded-lg items-center justify-center active:bg-[#7C5CFF]">
-              <Text className="text-white font-sans text-xs font-bold">123</Text>
-            </Pressable>
-
-            {/* Emoji toggle icon */}
-            <Pressable className="w-10 h-11 bg-[#32265d] rounded-lg items-center justify-center active:bg-[#7C5CFF]">
-              <Smile size={18} color="#FFFFFF" />
-            </Pressable>
-
-            {/* Spacebar */}
-            <Pressable 
-              onPress={() => handleKeypress("space")}
-              className="flex-1 h-11 bg-[#251b47] rounded-lg items-center justify-center active:bg-[#7C5CFF]"
-            >
-              <Text className="text-text-secondary font-sans text-xs">space</Text>
-            </Pressable>
-
-            {/* Send action Button */}
-            <Pressable 
-              onPress={handleBack}
-              className="w-16 h-11 bg-primary rounded-lg items-center justify-center active:bg-[#6A4AE0]"
-            >
-              <Text className="text-white font-sans text-xs font-bold">Send</Text>
-            </Pressable>
-
-            {/* Voice Dictation mic icon */}
-            <Pressable className="w-10 h-11 bg-[#32265d] rounded-lg items-center justify-center active:bg-[#7C5CFF]">
-              <Mic size={18} color="#FFFFFF" />
-            </Pressable>
-          </View>
+          ) : null}
         </View>
 
-      </View>
+        {/* Explicit On-Device Scope Notice */}
+        <View className="flex-row items-start bg-bg-surface/40 border border-white/5 rounded-xl px-3.5 py-2.5 mb-5">
+          <Lock size={14} color="#C7B8FF" style={{ marginTop: 2 }} />
+          <Text className="text-text-secondary font-sans text-[12px] leading-4 ml-2 flex-1">
+            Private on-device search covers only downloaded messages this device can decrypt. Open a conversation and scroll up to load older history.
+          </Text>
+        </View>
+
+        {/* Decrypted Message Matches */}
+        {trimmed ? (
+          <View className="mb-6">
+            <View className="flex-row items-center justify-between mb-3">
+              <Text className="text-text-secondary font-display text-[13px] font-bold uppercase tracking-wider">
+                Messages ({localMessageSearch.results.length})
+              </Text>
+              <Text className="text-text-secondary font-sans text-[11px]">
+                Searched {localMessageSearch.searchedMessageCount} decrypted
+                {localMessageSearch.lockedSkippedCount > 0 ? ` · ${localMessageSearch.lockedSkippedCount} locked` : ""}
+              </Text>
+            </View>
+
+            {localMessageSearch.results.map((hit, idx) => (
+              <Animated.View
+                key={`${hit.matchId}-${hit.messageId}`}
+                entering={FadeInDown.delay(Math.min(idx, 8) * 35).springify()}
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() =>
+                    routerHook.push({
+                      pathname: "/chat-thread",
+                      params: { matchId: hit.matchId, focusMessageId: String(hit.messageId) },
+                    })
+                  }
+                  className="bg-bg-surface/40 border border-white/5 p-3.5 rounded-2xl mb-2.5 active:opacity-85"
+                >
+                  <View className="flex-row items-center justify-between mb-1">
+                    <View className="flex-row items-center flex-1 pr-2">
+                      <MessageSquare size={14} color="#7C5CFF" />
+                      <Text className="text-white font-sans font-semibold text-[14px] ml-2" numberOfLines={1}>
+                        {hit.partnerName}
+                      </Text>
+                    </View>
+                    <Text className="text-text-secondary font-sans text-[11px]">
+                      {new Date(hit.createdAt).toLocaleDateString()}
+                    </Text>
+                  </View>
+                  <Text className="text-text-secondary font-sans text-[13px] leading-5" numberOfLines={2}>
+                    {hit.senderId === user?.id ? "You: " : ""}
+                    {hit.snippet}
+                  </Text>
+                </Pressable>
+              </Animated.View>
+            ))}
+
+            {localMessageSearch.results.length === 0 ? (
+              <View className="py-6 items-center">
+                <Text className="text-text-secondary font-sans text-[13px] text-center">
+                  No downloaded messages match &ldquo;{searchQuery.trim()}&rdquo;.
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
+        {/* Conversations / Matches */}
+        <Text className="text-text-secondary font-display text-[13px] font-bold uppercase tracking-wider mb-3">
+          Conversations ({matchingConversations.length})
+        </Text>
+
+        {matchingConversations.map((item, index) => (
+          <Animated.View
+            key={item.id}
+            entering={FadeInDown.delay(Math.min(index, 8) * 35).springify()}
+          >
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => routerHook.push({ pathname: "/chat-thread", params: { matchId: item.id } })}
+              className="flex-row items-center bg-bg-surface/35 border border-white/5 p-3.5 rounded-2xl mb-2.5 active:opacity-85"
+            >
+              <View className="w-11 h-11 rounded-full border border-white/10 overflow-hidden items-center justify-center bg-bg-surface mr-3.5">
+                {item.avatar ? (
+                  <Image source={{ uri: item.avatar }} className="w-full h-full object-cover" />
+                ) : (
+                  <Text className="text-white font-sans font-semibold">
+                    {item.name.slice(0, 1).toUpperCase()}
+                  </Text>
+                )}
+              </View>
+              <View className="flex-1">
+                <Text className="text-white font-sans font-medium text-[15px]" numberOfLines={1}>
+                  {item.name}
+                </Text>
+                {item.city ? (
+                  <Text className="text-text-secondary font-sans text-[12px]" numberOfLines={1}>
+                    {item.city}
+                  </Text>
+                ) : null}
+              </View>
+            </Pressable>
+          </Animated.View>
+        ))}
+
+        {matchingConversations.length === 0 ? (
+          <View className="py-10 items-center justify-center">
+            <Text className="text-text-secondary font-sans text-center text-[13px]">
+              {trimmed ? "No conversations match your query." : "No conversations to search yet."}
+            </Text>
+          </View>
+        ) : null}
+      </ScrollView>
     </SafeAreaView>
   );
 }

@@ -130,7 +130,7 @@ Required to complete: consent accepted, name, verified e-mail (when verification
 
 - Connect with `auth: { token }` (native) or `auth: { ticket }` (web, from `socket-ticket`). The server accepts a connection only for a member who is **eligible** and whose account is **active**; otherwise `connect_error` (`not_eligible` or "Authentication token is invalid or expired").
 - Setting a member to `suspended | banned | deleted | pending_deletion` (`backend/accountStatus.js`) ends every session and **closes every live socket** of that member. `join_room` re-checks eligibility on every call.
-- Events (server → client): `new_message`, `messages_read`, `match_created`, `media_expired`, `stories_changed`, `status_change`, `private_photos_changed` (`{ match_id }` only: ask again), `encryption_key_changed` (`{ user_id }` only: ask again).
+- Events (server → client): `new_message`, `messages_read`, `match_created`, `like_received` (`{ from_user_id, direction }`: only a member's first like, and only while it is in the receiver's Likes You), `media_expired`, `stories_changed`, `status_change`, `private_photos_changed` (`{ match_id }` only: ask again), `encryption_key_changed` (`{ user_id }` only: ask again).
 
 ## Staff (`/api/admin`)
 

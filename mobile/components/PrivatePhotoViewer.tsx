@@ -1,15 +1,19 @@
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, AppState, Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, AppState, Modal, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { Image } from "expo-image";
 import { Eye, X } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BlurredPrivateImage, PrivateImage } from "@/components/PrivateImage";
 
+const DATA_BLUR = Platform.OS === "web" ? 40 : 120;
+
 /**
  * Blurred until it is held, and blurred again on release. Render with key={uri}, so every photo starts loading and hidden.
- * Both versions are loaded up front: changing the blur of one image would download it again on Android and iOS.
+ * Supports both authenticated `/api/private-photos/:id` URIs and in-memory `data:` URIs (used for atomic view-once reveals).
  */
 function ViewedPhoto({ uri, label }: { uri: string; label: string }) {
-  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  const isInlineData = uri.startsWith("data:");
+  const [state, setState] = useState<"loading" | "ready" | "failed">(isInlineData ? "ready" : "loading");
   const [revealed, setRevealed] = useState(false);
   const ready = state === "ready";
   const visible = ready && revealed;
@@ -31,10 +35,23 @@ function ViewedPhoto({ uri, label }: { uri: string; label: string }) {
         style={StyleSheet.absoluteFill}>
         {/* Touches go to the button, so holding does not open the browser's image menu or start a drag. */}
         <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-          <BlurredPrivateImage size="full" uri={uri} style={[StyleSheet.absoluteFill, visible && styles.hidden]} contentFit="contain"
-            onError={() => setState("failed")} />
-          <PrivateImage uri={uri} style={[StyleSheet.absoluteFill, !visible && styles.hidden]} contentFit="contain"
-            onLoad={() => setState(now => now === "failed" ? now : "ready")} onError={() => setState("failed")} />
+          {isInlineData ? (
+            <>
+              <Image source={{ uri }} cachePolicy="none" blurRadius={DATA_BLUR}
+                style={[StyleSheet.absoluteFill, visible && styles.hidden]} contentFit="contain"
+                onError={() => setState("failed")} />
+              <Image source={{ uri }} cachePolicy="none"
+                style={[StyleSheet.absoluteFill, !visible && styles.hidden]} contentFit="contain"
+                onLoad={() => setState(now => now === "failed" ? now : "ready")} onError={() => setState("failed")} />
+            </>
+          ) : (
+            <>
+              <BlurredPrivateImage size="full" uri={uri} style={[StyleSheet.absoluteFill, visible && styles.hidden]} contentFit="contain"
+                onError={() => setState("failed")} />
+              <PrivateImage uri={uri} style={[StyleSheet.absoluteFill, !visible && styles.hidden]} contentFit="contain"
+                onLoad={() => setState(now => now === "failed" ? now : "ready")} onError={() => setState("failed")} />
+            </>
+          )}
           {ready && !visible && (
             <View style={styles.hintArea}>
               <View style={styles.hint}>
@@ -51,17 +68,20 @@ function ViewedPhoto({ uri, label }: { uri: string; label: string }) {
   );
 }
 
-/** Full-screen private photo, visible only while held, with an action row (report or remove) underneath. */
-export function PrivatePhotoViewer({ uri, label, onClose, children }: {
-  uri: string | null; label: string; onClose: () => void; children?: React.ReactNode;
+/** Full-screen private photo, visible only while held, with an optional banner and action row underneath. */
+export function PrivatePhotoViewer({ uri, label, banner, onClose, children }: {
+  uri: string | null; label: string; banner?: string | null; onClose: () => void; children?: React.ReactNode;
 }) {
   const insets = useSafeAreaInsets();
   return (
     <Modal visible={uri !== null} transparent animationType="fade" onRequestClose={onClose}>
       <View accessibilityViewIsModal style={[styles.screen, { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 16 }]}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Close photo" onPress={onClose} style={styles.close}>
-          <X color="#FFFFFF" size={24} />
-        </Pressable>
+        <View style={styles.topBar}>
+          {banner ? <Text style={styles.banner}>{banner}</Text> : <View />}
+          <Pressable accessibilityRole="button" accessibilityLabel="Close photo" onPress={onClose} style={styles.close}>
+            <X color="#FFFFFF" size={24} />
+          </Pressable>
+        </View>
         <View style={styles.photo}>
           {uri && <ViewedPhoto key={uri} uri={uri} label={label} />}
         </View>
@@ -84,7 +104,9 @@ export function PhotoButton({ label, onPress, disabled, tone = "plain" }: {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: "#07030F" },
-  close: { alignSelf: "flex-end", padding: 16 },
+  topBar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingLeft: 16 },
+  banner: { color: "#FFD6E4", fontSize: 13, fontFamily: "Inter_600SemiBold", flex: 1, paddingRight: 8 },
+  close: { padding: 16 },
   photo: { flex: 1, justifyContent: "center" },
   hidden: { opacity: 0 },
   hintArea: { ...StyleSheet.absoluteFillObject, alignItems: "center", justifyContent: "center" },

@@ -13,7 +13,7 @@ const reasons = [
   ["other", "Other"],
 ] as const;
 
-type Action = "block" | "report" | "unmatch";
+type Action = "block" | "report" | "unmatch" | "mute";
 
 type Props = {
   userId?: string;
@@ -55,6 +55,13 @@ export function SafetyActions({ userId, matchId, messageId, privatePhotoId, name
         setSent(true);
         return;
       }
+      if (action === "mute") {
+        await apiJson("/api/safety/mutes", {
+          method: "POST", body: JSON.stringify({ userId, kind: "mute" }), retry: true,
+        });
+        setSent(true);
+        return;
+      }
       if (action === "block") {
         const response = await apiJson<{ match_id: string | null }>("/api/safety/blocks", {
           method: "POST", body: JSON.stringify({ userId }), retry: true,
@@ -83,11 +90,15 @@ export function SafetyActions({ userId, matchId, messageId, privatePhotoId, name
   return (
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
       <Text accessibilityRole="header" style={styles.heading}>
-        {sent ? "Report submitted" : action === "report" ? (privatePhotoId ? "Report photo" : messageId ? "Report message" : "Report member") :
-          action === "block" ? `Block ${name || "this member"}?` : action === "unmatch" ? "Unmatch?" : "Safety options"}
+        {sent ? (action === "mute" ? "Member muted" : "Report submitted") : action === "report" ? (privatePhotoId ? "Report photo" : messageId ? "Report message" : "Report member") :
+          action === "block" ? `Block ${name || "this member"}?` : action === "mute" ? `Mute or hide ${name || "this member"}?` : action === "unmatch" ? "Unmatch?" : "Safety options"}
       </Text>
       {sent ? (
-        <Text accessibilityLiveRegion="polite" style={styles.text}>Dateza has received your report. The other member won’t be notified.</Text>
+        <Text accessibilityLiveRegion="polite" style={styles.text}>
+          {action === "mute"
+            ? "This member has been muted and hidden from your discovery and status feed. You can manage muted members anytime in Privacy & Account."
+            : "Dateza has received your report. The other member won’t be notified."}
+        </Text>
       ) : action === "report" ? (
         <>
           {liveDemo && <Text style={styles.text}>This report is marked as demo activity. Use sample details only.</Text>}
@@ -105,21 +116,24 @@ export function SafetyActions({ userId, matchId, messageId, privatePhotoId, name
       ) : action ? (
         <Text style={styles.text}>
           {action === "block"
-            ? "You’ll stop seeing each other in discovery, likes, statuses, and chat. This app version does not offer unblocking."
-            : "The chat will close for both of you and you won’t be matched with each other again."}
+            ? "You’ll stop seeing each other in discovery, likes, statuses, and chat. You can review or unblock members anytime in Privacy & Account."
+            : action === "mute"
+              ? "Hides this member from your discovery and status feeds without ending your match or notifying them."
+              : "The chat will close for both of you and you won’t be matched with each other again."}
         </Text>
       ) : (
         <>
           {!closed && onSafetyNumber && button("Compare safety number", onSafetyNumber)}
           {button("Report member", () => setAction("report"))}
+          {!liveDemo && !closed && userId && button("Mute / hide member", () => setAction("mute"))}
           {!liveDemo && !closed && userId && button("Block member", () => setAction("block"))}
           {!liveDemo && !closed && matchId && button("Unmatch", () => setAction("unmatch"))}
-          {liveDemo && <Text style={styles.text}>Block and Unmatch are available with a member account. Reset the demo from Demo room.</Text>}
+          {liveDemo && <Text style={styles.text}>Block, Mute, and Unmatch are available with a member account. Reset the demo from Demo room.</Text>}
         </>
       )}
       {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
       {!sent && action && button(busy ? "Submitting…" : action === "report" ? "Submit report" :
-        action === "block" ? "Confirm block" : "Confirm unmatch", submit, busy || (action === "report" && !reason))}
+        action === "block" ? "Confirm block" : action === "mute" ? "Confirm mute" : "Confirm unmatch", submit, busy || (action === "report" && !reason))}
       <View>{button(sent ? "Done" : "Cancel", onClose, busy)}</View>
     </ScrollView>
   );

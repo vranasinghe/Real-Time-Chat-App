@@ -1,6 +1,7 @@
 import React from "react";
 import { useReadNote } from "@/lib/e2ee/hooks";
 import {
+  ActivityIndicator,
   View,
   Text,
   StyleSheet,
@@ -16,7 +17,7 @@ import Animated, {
   runOnJS,
   interpolate,
 } from "react-native-reanimated";
-import { X, Heart, MessageSquare } from "lucide-react-native";
+import { X, Heart, MessageSquare, Sparkles } from "lucide-react-native";
 import { Profile } from "@/lib/store";
 import { Image } from "expo-image";
 import { profileAge } from "@/components/ProfileDetailsModal";
@@ -24,6 +25,9 @@ import { MAX_APP_WIDTH } from "@/lib/layout";
 
 interface SwipeDeckProps {
   profiles: Profile[];
+  loading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   onSwipe: (profile: Profile, direction: "like" | "pass" | "super") => void;
   onMessagePress: (profile: Profile) => void;
   onViewProfile: (profile: Profile) => void;
@@ -31,7 +35,7 @@ interface SwipeDeckProps {
   onFilters?: () => void;
 }
 
-export function SwipeDeck({ profiles, onSwipe, onMessagePress, onViewProfile, onReset, onFilters }: SwipeDeckProps) {
+export function SwipeDeck({ profiles, loading, error, onRetry, onSwipe, onMessagePress, onViewProfile, onReset, onFilters }: SwipeDeckProps) {
   const window = useWindowDimensions();
   const readNote = useReadNote();
   const SW = Math.min(window.width, MAX_APP_WIDTH);
@@ -112,7 +116,31 @@ export function SwipeDeck({ profiles, onSwipe, onMessagePress, onViewProfile, on
     opacity: interpolate(tx.value, [-SW * 0.22, 0], [1, 0], "clamp"),
   }));
 
-  /* ── Empty state ── */
+  /* ── Loading / Error / Empty states ── */
+  if (profiles.length === 0 && loading) {
+    return (
+      <View style={styles.empty}>
+        <ActivityIndicator size="large" color="#7C5CFF" />
+        <Text style={[styles.emptyTitle, { marginTop: 18 }]}>Finding recommendations…</Text>
+        <Text style={styles.emptyBody}>Matching your preferences and shared interests.</Text>
+      </View>
+    );
+  }
+
+  if (profiles.length === 0 && error) {
+    return (
+      <View style={styles.empty}>
+        <Text style={styles.emptyTitle}>Could not load profiles</Text>
+        <Text style={styles.emptyBody}>{error}</Text>
+        {onRetry && (
+          <Pressable accessibilityRole="button" onPress={onRetry} style={styles.resetBtn}>
+            <Text style={styles.resetBtnTxt}>Try again</Text>
+          </Pressable>
+        )}
+      </View>
+    );
+  }
+
   if (profiles.length === 0) {
     return (
       <View style={styles.empty}>
@@ -223,12 +251,14 @@ export function SwipeDeck({ profiles, onSwipe, onMessagePress, onViewProfile, on
 
                 {/* Top-left badges */}
                 <View style={styles.badgesRow}>
-                  <View style={styles.badge}>
-                    <Text style={styles.badgeTxt}>{profile.match_percent}% Match</Text>
-                  </View>
+                  {typeof (profile.compatibility_score ?? profile.match_percent) === "number" && (
+                    <View style={styles.badge}>
+                      <Text style={styles.badgeTxt}>
+                        {profile.compatibility_score ?? profile.match_percent}% Match
+                      </Text>
+                    </View>
+                  )}
                 </View>
-
-                {/* The report / share menu is added with the safety features (Phase 2); until then no control is shown. */}
 
                 {/* Bottom info overlay */}
                 <View style={styles.infoOverlay}>
@@ -241,15 +271,36 @@ export function SwipeDeck({ profiles, onSwipe, onMessagePress, onViewProfile, on
                     </View>
                   )}
 
-                  {/* Online Now chip */}
-                  <View style={styles.onlineChip}>
-                    <View style={styles.onlineDot} />
-                    <Text style={styles.onlineTxt}>Online Now</Text>
-                  </View>
+                  {/* Online Now chip (truthful: only shown when actually online) */}
+                  {profile.is_online && (
+                    <View style={styles.onlineChip}>
+                      <View style={styles.onlineDot} />
+                      <Text style={styles.onlineTxt}>Online Now</Text>
+                    </View>
+                  )}
 
                   <Text style={styles.profileName}>
-                    {profile.name} - {age}
+                    {profile.name}{age > 0 ? ` - ${age}` : ""}
                   </Text>
+
+                  {profile.recommendation_reasons && profile.recommendation_reasons.length > 0 && (
+                    <View style={styles.reasonRow}>
+                      <Sparkles size={12} color="#C7B8FF" />
+                      <Text style={styles.reasonTxt} numberOfLines={1}>
+                        {profile.recommendation_reasons[0]}
+                      </Text>
+                    </View>
+                  )}
+
+                  {profile.shared_interests && profile.shared_interests.length > 0 && (
+                    <View style={styles.sharedRow}>
+                      {profile.shared_interests.slice(0, 3).map((item) => (
+                        <View key={item} style={styles.sharedChip}>
+                          <Text style={styles.sharedChipTxt}>{item}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  )}
 
                   <Text style={styles.profileBio} numberOfLines={2}>
                     {profile.bio}
@@ -479,6 +530,37 @@ const styles = StyleSheet.create({
     fontFamily: "Inter_400Regular",
     lineHeight: 17,
     marginBottom: 12,
+  },
+  reasonRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginBottom: 8,
+  },
+  reasonTxt: {
+    color: "#D8CEFF",
+    fontSize: 12,
+    fontFamily: "Inter_500Medium",
+    flexShrink: 1,
+  },
+  sharedRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+    marginBottom: 8,
+  },
+  sharedChip: {
+    backgroundColor: "rgba(124,92,255,0.24)",
+    borderWidth: 1,
+    borderColor: "rgba(124,92,255,0.45)",
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  sharedChipTxt: {
+    color: "#E8E1FF",
+    fontSize: 11,
+    fontFamily: "Inter_600SemiBold",
   },
   viewProfileBtn: {
     borderWidth: 1,

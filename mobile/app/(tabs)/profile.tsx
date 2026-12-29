@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { View, Text, Pressable, ScrollView, Image } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
-import { User, Edit, Bell, Globe, LogOut, Key, ArrowRight, HelpCircle, FileText, Lock } from "lucide-react-native";
+import { User, Edit, Bell, Globe, LogOut, Key, ArrowRight, HelpCircle, FileText, Lock, Shield } from "lucide-react-native";
 import { useAppStore } from "@/lib/store";
 import { ConfirmSheet } from "@/components/ConfirmSheet";
 import { useEncryption } from "@/lib/e2ee";
@@ -102,9 +102,10 @@ export default function MyProfileScreen() {
           </Text>
 
           {renderMenuItem(User, "Edit Profile", () => router.push("/profile/edit-profile"))}
-          {renderMenuItem(Key, "Change Password", () => router.push("/profile/change-password"))}
+          {!isDemo && !user?.is_demo && renderMenuItem(Key, "Change Password", () => router.push("/profile/change-password"))}
           {!isDemo && renderMenuItem(Lock, "Message security", () => router.push("/profile/message-security"))}
-          {renderMenuItem(Bell, "Notification settings")}
+          {!isDemo && !user?.is_demo && renderMenuItem(Shield, "Privacy & Account", () => router.push("/profile/privacy-account" as never))}
+          {renderMenuItem(Bell, "Notification settings", () => router.push("/profile/notifications"))}
           {renderMenuItem(Globe, "Language")}
           {renderMenuItem(HelpCircle, "Help Center", () => router.push("/profile/help-center"))}
           {renderMenuItem(FileText, "Privacy Policy", () => router.push("/profile/privacy-policy"))}

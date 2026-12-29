@@ -1,14 +1,21 @@
 import React, { useEffect, useState } from "react";
-import { View, Text, Pressable, ScrollView, Image, ActivityIndicator } from "react-native";
+import { View, Text, Pressable, ScrollView, Image, ActivityIndicator, Linking, Platform } from "react-native";
 import { KeyboardAvoid } from "@/components/common/KeyboardAvoid";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router } from "expo-router";
-import { ArrowLeft } from "lucide-react-native";
+import { ArrowLeft, Shield, UserCheck } from "lucide-react-native";
 import { useAppStore } from "@/lib/store";
 import type { LiveDemoPersona } from "@/lib/types";
 import { PrimaryButton } from "@/components/PrimaryButton";
 import { TextField } from "@/components/TextField";
 import Svg, { Path } from "react-native-svg";
+
+function getStaffPortalUrl(): string | null {
+  const configured = (process.env.EXPO_PUBLIC_ADMIN_URL || "").trim().replace(/\/$/, "");
+  if (configured) return configured;
+  if (__DEV__ && Platform.OS === "web") return "http://localhost:5174";
+  return null;
+}
 
 const GoogleIcon = () => (
   <Svg width={20} height={20} viewBox="0 0 24 24">
@@ -107,6 +114,19 @@ export default function SignInScreen() {
     } catch (e: any) {
       setLoading(false);
       setError(e.message || "Failed to sign in");
+    }
+  };
+
+  const staffPortalUrl = getStaffPortalUrl();
+  const demoModeActive = demoPersonas.length > 0;
+  const handleOpenStaffPortal = (role: "admin" | "staff") => {
+    if (!staffPortalUrl) return;
+    const query = demoModeActive ? `demo=${role}` : `role=${role}`;
+    const url = `${staffPortalUrl}?${query}`;
+    if (Platform.OS === "web" && typeof window !== "undefined") {
+      window.open(url, "_blank", "noopener,noreferrer");
+    } else {
+      void Linking.openURL(url);
     }
   };
 
@@ -237,6 +257,48 @@ export default function SignInScreen() {
               </Text>
             </View>
           )}
+
+          {/* Staff & Admin Portal (isolated origin with dedicated staff TOTP auth) */}
+          {staffPortalUrl ? (
+            <View className="mb-8">
+              <View className="flex-row items-center justify-center mb-4">
+                <View className="flex-1 h-[1px] bg-text-secondary/10" />
+                <Text className="text-text-secondary font-sans text-[13px] font-semibold mx-4 uppercase tracking-wider">
+                  Admin &amp; Staff Portal
+                </Text>
+                <View className="flex-1 h-[1px] bg-text-secondary/10" />
+              </View>
+              <View className="flex-row" style={{ gap: 12 }}>
+                <Pressable
+                  onPress={() => handleOpenStaffPortal("admin")}
+                  accessibilityRole="button"
+                  accessibilityLabel={demoModeActive ? "One-tap Admin Demo login" : "Open Admin Login portal"}
+                  className="flex-1 flex-row bg-bg-surface border border-primary/40 active:bg-text-secondary/5 rounded-2xl py-3.5 px-4 items-center justify-center"
+                >
+                  <Shield size={18} color="#7C5CFF" />
+                  <Text className="text-white font-sans font-semibold text-[15px] ml-2">
+                    {demoModeActive ? "Admin Demo" : "Admin Login"}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => handleOpenStaffPortal("staff")}
+                  accessibilityRole="button"
+                  accessibilityLabel={demoModeActive ? "One-tap Staff Demo login" : "Open Staff Login portal"}
+                  className="flex-1 flex-row bg-bg-surface border border-text-secondary/20 active:bg-text-secondary/5 rounded-2xl py-3.5 px-4 items-center justify-center"
+                >
+                  <UserCheck size={18} color="#B9AECE" />
+                  <Text className="text-white font-sans font-semibold text-[15px] ml-2">
+                    {demoModeActive ? "Staff Demo" : "Staff Login"}
+                  </Text>
+                </Pressable>
+              </View>
+              <Text className="text-text-secondary font-sans text-[12px] text-center mt-2.5 leading-5">
+                {demoModeActive
+                  ? "One-tap demo access to the Admin & Staff moderation dashboard (no email or TOTP needed in demo mode)."
+                  : "Opens the isolated moderation portal (requires staff credentials and 6-digit authenticator code)."}
+              </Text>
+            </View>
+          ) : null}
 
           {/* Footer Section */}
           <View className="items-center pb-6 flex-row justify-center">

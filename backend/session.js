@@ -16,6 +16,8 @@ const jwt = require("jsonwebtoken");
 const config = require("./config");
 const logger = require("./logger");
 const eligibility = require("./eligibility");
+const { POLICY_VERSIONS } = require("./policies");
+const distributedState = require("./infra/distributedState");
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const JWT_OPTIONS = { algorithms: ["HS256"] };
@@ -71,9 +73,20 @@ let userLookup = async (id) => {
   const r = await db.query(
     `SELECT p.token_version, p.is_demo, p.status, p.suspended_until, p.birthdate::text AS birthdate,
             p.email_verified_at, p.profile_completed_at, p.demo_room_id, p.demo_persona,
-            r.expires_at AS demo_expires_at
+            p.deactivated_at, p.deletion_requested_at, p.deletion_scheduled_for, p.privacy_settings,
+            p.identity_verification_status, p.age_assurance_status, p.identity_verified_at, p.age_assured_at,
+            r.expires_at AS demo_expires_at,
+            (
+              NOT p.is_demo
+              AND EXISTS (SELECT 1 FROM privacy_consents c0 WHERE c0.user_id = p.id)
+              AND (
+                SELECT COUNT(DISTINCT c.kind) FROM privacy_consents c
+                WHERE c.user_id = p.id
+                  AND ((c.kind = 'terms' AND c.version = $2) OR (c.kind = 'privacy' AND c.version = $3))
+              ) < 2
+            ) AS policy_reacceptance_required
      FROM profiles p LEFT JOIN demo_rooms r ON r.id = p.demo_room_id WHERE p.id = $1`,
-    [id]
+    [id, POLICY_VERSIONS.terms, POLICY_VERSIONS.privacy]
   );
   return r.rows[0] || null;
 };
@@ -209,13 +222,16 @@ function createSocketTicket(userId, tokenVersion = 0) {
 
 // Accepts a one-time socket ticket (web) or a normal access token (native). Returns { userId, account }.
 // A suspended / banned / deleted account is refused here, like on REST.
+// Ticket consumption is atomic across instances when REDIS_URL is configured (SET NX PX),
+// and falls back to local memory in single-instance mode.
 async function authenticateSocket({ ticket, token }) {
   let decoded;
   if (ticket) {
     decoded = jwt.verify(ticket, config.jwtSecret, JWT_OPTIONS);
     if (decoded.typ !== "socket" || !decoded.jti) throw new jwt.JsonWebTokenError("wrong token type");
-    if (usedTickets.has(decoded.jti)) throw new jwt.JsonWebTokenError("ticket already used");
-    usedTickets.set(decoded.jti, decoded.exp * 1000);
+    const ttlMs = Math.max(1000, decoded.exp * 1000 - Date.now());
+    const claimed = await distributedState.consumeSocketTicketOnce(decoded.jti, ttlMs);
+    if (!claimed) throw new jwt.JsonWebTokenError("ticket already used");
   } else if (token) {
     decoded = verifyAccessToken(token);
   } else {

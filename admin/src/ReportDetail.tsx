@@ -8,6 +8,9 @@ type Props = { id: string; role: Staff["role"]; onSignedOut: () => void; onClose
 export function ReportDetail({ id, role, onSignedOut, onClosed }: Props) {
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState("");
+  const [assignBusy, setAssignBusy] = useState(false);
+  const [purgeCode, setPurgeCode] = useState("");
+  const [purgeBusy, setPurgeBusy] = useState(false);
 
   const load = useCallback(() => {
     let wanted = true;
@@ -35,8 +38,62 @@ export function ReportDetail({ id, role, onSignedOut, onClosed }: Props) {
   return (
     <article>
       <a className="back" href="#">Back to reports</a>
-      <h1>{REASONS[report.reason] ?? report.reason}</h1>
-      <p className="muted">Reported {when(report.created_at)}</p>
+      <h1>
+        {REASONS[report.reason] ?? report.reason}
+        {report.severity ? <span className="status" style={{ marginLeft: 8 }}>{report.severity}</span> : null}
+      </h1>
+      <p className="muted">
+        Reported {when(report.created_at)}
+        {report.case_status ? ` · Status: ${report.case_status.replace("_", " ")}` : ""}
+        {report.assignee_email ? ` · Assigned to ${report.assignee_email}` : ""}
+      </p>
+      {!report.reviewed_at && (
+        <div style={{ display: "flex", gap: "0.5rem", marginBottom: "0.75rem", flexWrap: "wrap" }}>
+          {(["in_review", "escalated"] as const).map((st) => (
+            <button
+              key={st}
+              disabled={assignBusy}
+              onClick={async () => {
+                setAssignBusy(true);
+                setError("");
+                try {
+                  await api.assignReport(report.id, st);
+                  load();
+                } catch (err) {
+                  const e = err as ApiError;
+                  if (e.status === 401) return onSignedOut();
+                  setError(e.message);
+                } finally {
+                  setAssignBusy(false);
+                }
+              }}
+            >
+              {st === "in_review" ? "Claim & mark in review" : "Escalate case"}
+            </button>
+          ))}
+        </div>
+      )}
+      {report.triage_summary && (
+        <section className="note" style={{ marginBottom: "0.75rem" }}>
+          <strong>Triage summary (human review required — no autonomous ban):</strong>
+          <ul style={{ margin: "0.35rem 0 0 1.1rem" }}>
+            {report.triage_summary.summary_points.map((pt, i) => <li key={i}>{pt}</li>)}
+          </ul>
+        </section>
+      )}
+      {report.risk_summary && (
+        <section className="note" style={{ marginBottom: "0.75rem" }}>
+          <strong>Behavioral risk indicators ({report.risk_summary.level}, score {report.risk_summary.score}/100):</strong>
+          <div className="muted">{report.risk_summary.notice}</div>
+          {report.risk_summary.reasons.length > 0 ? (
+            <ul style={{ margin: "0.35rem 0 0 1.1rem" }}>
+              {report.risk_summary.reasons.map((r, i) => <li key={i}>{r}</li>)}
+            </ul>
+          ) : (
+            <div className="muted">No active metadata risk signals.</div>
+          )}
+        </section>
+      )}
       {report.reason === "underage" && (
         <p className="warning">
           Do not copy, forward or download anything that may show a person under 18. Suspend the account, keep this report open so the
@@ -63,6 +120,46 @@ export function ReportDetail({ id, role, onSignedOut, onClosed }: Props) {
             <h2>Closed: {report.outcome ? OUTCOMES[report.outcome].toLowerCase() : "outcome not recorded"}</h2>
             <p className="muted">{when(report.reviewed_at)}{report.reviewed_by && ` by ${report.reviewed_by}`}</p>
             {report.review_note && <p className="quote">{report.review_note}</p>}
+            {report.evidence_purged_at ? (
+              <p className="muted">Evidence purged {when(report.evidence_purged_at)}.</p>
+            ) : (
+              <>
+                {report.evidence_expires_at && <p className="muted">Evidence retention scheduled until {when(report.evidence_expires_at)}.</p>}
+                {role === "admin" && (
+                  <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      placeholder="6-digit TOTP"
+                      maxLength={6}
+                      value={purgeCode}
+                      onChange={(e) => setPurgeCode(e.target.value)}
+                      style={{ width: 130 }}
+                    />
+                    <button
+                      disabled={purgeBusy || purgeCode.trim().length !== 6}
+                      onClick={async () => {
+                        setPurgeBusy(true);
+                        setError("");
+                        try {
+                          await api.purgeEvidence(report.id, purgeCode.trim());
+                          setPurgeCode("");
+                          load();
+                        } catch (err) {
+                          const e = err as ApiError;
+                          if (e.status === 401) return onSignedOut();
+                          setError(e.message);
+                        } finally {
+                          setPurgeBusy(false);
+                        }
+                      }}
+                    >
+                      {purgeBusy ? "Purging…" : "Purge closed evidence"}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
           </section>
         )
         : <CloseForm report={report} onSignedOut={onSignedOut} onDone={() => { load(); onClosed(); }} />}

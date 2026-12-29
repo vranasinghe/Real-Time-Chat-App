@@ -28,6 +28,7 @@ const logger = require("./logger");
 const session = require("./session");
 const eligibility = require("./eligibility");
 const { hashPassword } = require("./passwords");
+const { disconnectUser } = require("./realtime");
 
 const router = express.Router();
 
@@ -231,6 +232,7 @@ async function memberForGoogle(identity) {
       let user = found.rows[0];
       const blocked = eligibility.statusProblem(user);
       if (blocked) return { blocked };
+      let reclaimed = false;
       if (!user.email_verified_at) {
         // Google proves the real owner of this address. Whoever pre-registered it without proof is cut off.
         const randomPassword = await hashPassword(crypto.randomBytes(24).toString("hex"));
@@ -241,8 +243,9 @@ async function memberForGoogle(identity) {
             [user.id, randomPassword]
           )
         ).rows[0];
+        reclaimed = true;
       }
-      return { user };
+      return { user, reclaimed };
     }
     const id = "usr_" + crypto.randomUUID();
     const randomPassword = await hashPassword(crypto.randomBytes(24).toString("hex")); // unusable; sign-in is via Google
@@ -283,6 +286,7 @@ router.get("/google/callback", async (req, res) => {
     const identity = await googleIdentity(req, tx);
     const outcome = await memberForGoogle(identity);
     if (outcome.blocked) return backToApp(res, tx.redirect_uri, { error: outcome.blocked });
+    if (outcome.reclaimed) disconnectUser(req.app.get("socketio"), outcome.user.id);
 
     const code = randomToken(32);
     await db.query(

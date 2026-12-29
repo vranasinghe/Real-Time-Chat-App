@@ -27,7 +27,7 @@ if (!url) {
   startedHere = true;
 }
 
-const result = spawnSync(process.execPath, ["--test", "--test-concurrency=1", "test/integration.test.js", "test/admin.integration.test.js"], {
+const result = spawnSync(process.execPath, ["--test", "--test-concurrency=1", "test/integration.test.js", "test/admin.integration.test.js", "test/security.integration.test.js", "test/recommendations.integration.test.js", "test/recommendationEval.integration.test.js", "test/messaging.integration.test.js", "test/voice.integration.test.js", "test/ai.integration.test.js", "test/safetyModeration.integration.test.js", "test/notifications.integration.test.js", "test/calls.integration.test.js", "test/scalability.integration.test.js"], {
   cwd: root,
   stdio: "inherit",
   env: { ...process.env, TEST_DATABASE_URL: url },

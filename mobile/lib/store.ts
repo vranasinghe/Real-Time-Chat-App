@@ -13,15 +13,25 @@ import { ApiError, apiJson, authFetch, configureApi, fetchSocketTicket } from ".
 import { clearToken, loadToken, peekTabToken, saveToken } from "./tokenStore";
 import { filterQuery, type DiscoveryFilters } from "./discovery";
 import { isMediaActive, MEDIA_LIFETIME_MS, uploadEphemeralMedia } from "./media";
-import { forgetKeys, readMessage, sealMessage, sealNote, useEncryption, usesCurrentKeys } from "./e2ee";
+import { forgetKeys, readMessage, sealMessage, sealMessageEdit, sealNote, useEncryption, usesCurrentKeys } from "./e2ee";
+import {
+  enqueueEncryptedOutbox,
+  markOutboxDelivered,
+  mergeMessageSafely,
+  selectNextDeliverable,
+  updateOutboxStatus,
+  type OutboxEntry,
+} from "./outbox";
+import { useNotificationStore } from "./notificationStore";
+import { unregisterCurrentPushDevice } from "./pushRegistration";
+import { bindCallSocket, useCallStore } from "./callStore";
+import type {
+  Profile, Swipe, Match, Message, MessageReaction, MessageStatus, LiveDemoPersona, LiveDemoStatus, LiveDemoRoom, ThreadState, Story,
+} from "./types";
 
 export { resolveMediaUrl };
-
-import type {
-  Profile, Swipe, Match, Message, MessageStatus, LiveDemoPersona, LiveDemoStatus, LiveDemoRoom, ThreadState, Story,
-} from "./types";
 export type {
-  Profile, Swipe, Match, Message, MessageStatus, LiveDemoPersona, LiveDemoStatus, LiveDemoRoom, ThreadState, Story,
+  Profile, Swipe, Match, Message, MessageReaction, MessageStatus, LiveDemoPersona, LiveDemoStatus, LiveDemoRoom, ThreadState, Story, OutboxEntry,
 };
 
 // Applies resolveMediaUrl to a profile's photos (null/undefined pass through)
@@ -89,6 +99,10 @@ interface AppState {
 
   // App Data
   profiles: Profile[];
+  discoveryLoading: boolean;
+  discoveryError: string | null;
+  discoveryNextCursor: string | null;
+  discoveryHasMore: boolean;
   likesYou: Profile[];
   swipes: Swipe[];
   matches: Match[];
@@ -99,6 +113,8 @@ interface AppState {
   activeMatch: { match: Match; profile: Profile } | null;
 
   // Chat
+  outbox: OutboxEntry[]; // Durable encrypted-only offline outbox
+  typingByMatch: Record<string, boolean>; // Ephemeral typing indicator state (not persisted)
   threads: Record<string, ThreadState>; // Paging state per match (not persisted)
   privatePhotosRevision: number; // Goes up when shared private photos may have changed (not persisted)
   activeThreadId: string | null; // Thread currently on screen: its messages don't count as unread
@@ -106,6 +122,8 @@ interface AppState {
   // Actions
   initializeStore: () => Promise<void>;
   fetchDiscoveryProfiles: (throwOnError?: boolean) => Promise<void>;
+  loadMoreDiscoveryProfiles: () => Promise<void>;
+  recordRecommendationImpression: (profile: Profile, rankPosition: number) => void;
   demoDiscoveryFilters: DiscoveryFilters | null;
   fetchMatches: () => Promise<void>;
   fetchLikesYou: () => Promise<void>;
@@ -137,8 +155,17 @@ interface AppState {
   closedMatches: string[];
   removeConnection: (matchId?: string, userId?: string) => void;
   /** Throws, sending nothing, if the message cannot be encrypted. */
-  sendMessage: (matchId: string, body: string, kind?: "text" | "image" | "location", media?: { id?: string; expiresAt: string }) => Promise<void>;
+  sendMessage: (matchId: string, body: string, kind?: "text" | "image" | "voice" | "location", media?: { id?: string; expiresAt: string; durationMs?: number }, replyToMessageId?: number | null) => Promise<void>;
   retryMessage: (clientId: string) => Promise<void>;
+  flushOutbox: (includeFailed?: boolean) => Promise<void>;
+  editMessage: (matchId: string, messageId: number, newText: string) => Promise<void>;
+  deleteMessage: (matchId: string, messageId: number) => Promise<void>;
+  setMessageReaction: (matchId: string, messageId: number, emoji: string) => Promise<void>;
+  removeMessageReaction: (matchId: string, messageId: number) => Promise<void>;
+  pinMessage: (matchId: string, messageId: number) => Promise<void>;
+  unpinMessage: (matchId: string, messageId: number) => Promise<void>;
+  emitTypingStart: (matchId: string) => void;
+  emitTypingStop: (matchId: string) => void;
   receiveMessage: (message: Message) => void;
   loadMessagesForMatch: (matchId: string) => Message[];
   loadThread: (matchId: string) => Promise<void>;
@@ -195,22 +222,50 @@ function disconnectSocket() {
     socketConnection.disconnect();
     socketConnection = null;
   }
+  bindCallSocket(null);
+}
+
+const sentImpressionKeys = new Set<string>();
+const typingExpireTimers: Record<string, ReturnType<typeof setTimeout>> = {};
+const lastTypingSentAt: Record<string, number> = {};
+
+function clearPartnerTyping(matchId: string) {
+  if (typingExpireTimers[matchId]) {
+    clearTimeout(typingExpireTimers[matchId]);
+    delete typingExpireTimers[matchId];
+  }
+  useAppStore.setState((s) => {
+    if (!s.typingByMatch[matchId]) return {};
+    const next = { ...s.typingByMatch };
+    delete next[matchId];
+    return { typingByMatch: next };
+  });
 }
 
 function resetRealtime() {
   disconnectSocket();
+  useCallStore.getState().teardown("session_reset", null);
   connectionRevision++;
   Object.keys(lastReadSent).forEach((k) => delete lastReadSent[k]);
+  Object.keys(typingExpireTimers).forEach((k) => {
+    clearTimeout(typingExpireTimers[k]);
+    delete typingExpireTimers[k];
+  });
+  Object.keys(lastTypingSentAt).forEach((k) => delete lastTypingSentAt[k]);
+  sentImpressionKeys.clear();
 }
 
 // Wipes everything tied to the signed-in user, in memory and on disk. Used for logout,
 // expired sessions and switching accounts. Never touches the network.
 async function clearSessionLocal(demoEnded = false) {
   resetRealtime();
+  const { codeSaved } = useEncryption.getState();
   useEncryption.getState().stop();
   const previous = useAppStore.getState().user;
-  // A demo ends with its session. A member's keys stay on the device: an expired session must not cost them their messages.
+  // Demo keys end with the session. On web, also remove localStorage keys once the recovery code is saved
+  // so an expired session does not leave private keys behind on a shared browser.
   if (previous?.is_demo) await forgetKeys(previous.id, true).catch(() => {});
+  else if (IS_WEB && previous?.id && codeSaved) await forgetKeys(previous.id, false).catch(() => {});
   await clearToken();
   useAppStore.setState({
     user: null,
@@ -340,11 +395,17 @@ export const useAppStore = create<AppState>()(
       demoEnded: false,
       socketConnected: false,
       profiles: [],
+      discoveryLoading: false,
+      discoveryError: null,
+      discoveryNextCursor: null,
+      discoveryHasMore: false,
       demoDiscoveryFilters: null,
       likesYou: [],
       swipes: [],
       matches: [],
       messages: [],
+      outbox: [],
+      typingByMatch: {},
       stories: [],
       activeMatch: null,
       threads: {},
@@ -357,10 +418,13 @@ export const useAppStore = create<AppState>()(
         await waitForHydration();
         get().expireMedia();
 
-        // A send that was in flight when the app closed never got confirmed
+        // Any outbox item that was in flight when the app closed returns to "pending" so reconnect flushes it cleanly
         set((state) => ({
+          outbox: (state.outbox ?? []).map((item) =>
+            item.status === "sending" ? { ...item, status: "pending" as const } : item
+          ),
           messages: state.messages.map((m) =>
-            m.status === "sending" ? { ...m, status: "failed" as MessageStatus } : m
+            m.status === "sending" ? { ...m, status: "pending" as MessageStatus } : m
           ),
         }));
 
@@ -417,27 +481,135 @@ export const useAppStore = create<AppState>()(
         const { isDemo } = get();
         const isLive = isLiveSession(get());
         if (isDemo) {
-          set({ profiles: DEMO_PROFILES });
+          set({
+            profiles: DEMO_PROFILES,
+            discoveryLoading: false,
+            discoveryError: null,
+            discoveryNextCursor: null,
+            discoveryHasMore: false,
+          });
           return;
         }
         if (!isLive) {
-          set({ profiles: [], swipes: [] });
+          set({
+            profiles: [],
+            swipes: [],
+            discoveryLoading: false,
+            discoveryError: null,
+            discoveryNextCursor: null,
+            discoveryHasMore: false,
+          });
           return;
         }
 
         const revision = connectionRevision;
         const request = ++discoveryRequest;
         const { demoDiscoveryFilters, user } = get();
-        const query = demoDiscoveryFilters && user?.is_demo ? `?${filterQuery(demoDiscoveryFilters)}` : "";
+        set({ discoveryLoading: true, discoveryError: null });
+        const params = new URLSearchParams({ paginate: "1" });
+        if (demoDiscoveryFilters && user?.is_demo) {
+          for (const [k, v] of new URLSearchParams(filterQuery(demoDiscoveryFilters)).entries()) {
+            params.set(k, v);
+          }
+        }
         try {
-          const profiles = await apiJson<Profile[]>(`/api/profiles/discovery${query}`);
+          const data = await apiJson<
+            | Profile[]
+            | { items: Profile[]; next_cursor: string | null; has_more: boolean }
+          >(`/api/profiles/discovery?${params.toString()}`);
           if (revision === connectionRevision && request === discoveryRequest && get().user?.id === user?.id) {
-            set({ profiles: profiles.map(withMedia) });
+            const items = Array.isArray(data) ? data : data.items;
+            const nextCursor = Array.isArray(data) ? null : data.next_cursor;
+            const hasMore = Array.isArray(data) ? false : Boolean(data.has_more);
+            set({
+              profiles: items.map(withMedia),
+              discoveryLoading: false,
+              discoveryError: null,
+              discoveryNextCursor: nextCursor,
+              discoveryHasMore: hasMore,
+            });
           }
         } catch (e) {
+          if (revision === connectionRevision && request === discoveryRequest) {
+            set({
+              discoveryLoading: false,
+              discoveryError: e instanceof Error ? e.message : "Could not load recommendations.",
+            });
+          }
           if (throwOnError) throw e;
           console.error("Failed to fetch discovery profiles:", e);
         }
+      },
+
+      loadMoreDiscoveryProfiles: async () => {
+        const { isDemo, discoveryLoading, discoveryHasMore, discoveryNextCursor, demoDiscoveryFilters, user } = get();
+        if (isDemo || !isLiveSession(get()) || discoveryLoading || !discoveryHasMore || !discoveryNextCursor) return;
+
+        const revision = connectionRevision;
+        const request = ++discoveryRequest;
+        set({ discoveryLoading: true, discoveryError: null });
+        const params = new URLSearchParams({ paginate: "1", cursor: discoveryNextCursor });
+        if (demoDiscoveryFilters && user?.is_demo) {
+          for (const [k, v] of new URLSearchParams(filterQuery(demoDiscoveryFilters)).entries()) {
+            params.set(k, v);
+          }
+        }
+        try {
+          const data = await apiJson<{ items: Profile[]; next_cursor: string | null; has_more: boolean }>(
+            `/api/profiles/discovery?${params.toString()}`
+          );
+          if (revision === connectionRevision && request === discoveryRequest && get().user?.id === user?.id) {
+            set((state) => {
+              const existing = new Set(state.profiles.map((p) => p.id));
+              const incoming = data.items.map(withMedia).filter((p) => !existing.has(p.id));
+              return {
+                profiles: [...state.profiles, ...incoming],
+                discoveryLoading: false,
+                discoveryError: null,
+                discoveryNextCursor: data.next_cursor,
+                discoveryHasMore: Boolean(data.has_more),
+              };
+            });
+          }
+        } catch (e) {
+          if (revision === connectionRevision && request === discoveryRequest) {
+            set({
+              discoveryLoading: false,
+              discoveryError: e instanceof Error ? e.message : "Could not load more recommendations.",
+            });
+          }
+        }
+      },
+
+      recordRecommendationImpression: (profile, rankPosition) => {
+        const { isDemo, user } = get();
+        if (isDemo || !user || !isLiveSession(get())) return;
+        if (user.privacy_settings?.recommendation_personalization === false) return;
+        const version = profile.recommendation_version || "content-v1";
+        const day = new Date().toISOString().slice(0, 10);
+        const eventKey = `imp:${version}:${profile.id}:${day}`;
+        if (sentImpressionKeys.has(eventKey)) return;
+        sentImpressionKeys.add(eventKey);
+        void authFetch("/api/profiles/recommendation-events", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            events: [
+              {
+                schema_version: "1",
+                event_key: eventKey,
+                event_type: "impression",
+                candidate_id: profile.id,
+                recommendation_version: version,
+                rank_position: Math.max(0, Math.min(500, Math.floor(rankPosition))),
+                compatibility_score:
+                  typeof profile.compatibility_score === "number" ? profile.compatibility_score : null,
+              },
+            ],
+          }),
+        }).catch(() => {
+          // Non-blocking telemetry: never interrupt discovery browsing
+        });
       },
 
       fetchLikesYou: async () => {
@@ -666,6 +838,7 @@ export const useAppStore = create<AppState>()(
         // Ask the server to clear the web cookie (native just discards its token).
         // Never let a network failure keep the user signed in locally.
         if (wasLive) {
+          await unregisterCurrentPushDevice();
           try {
             await authFetch("/api/auth/logout", { method: "POST" });
           } catch (e) {
@@ -771,12 +944,26 @@ export const useAppStore = create<AppState>()(
 
         if (isLive) {
           try {
+            const rankIdx = profiles.findIndex((p) => p.id === swipeeId);
+            const rankedProfile = rankIdx >= 0 ? profiles[rankIdx] : undefined;
             const res = await authFetch(`/api/swipes`, {
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
               },
-              body: JSON.stringify({ swipee_id: swipeeId, direction, message: note, encrypted: !!note }),
+              body: JSON.stringify({
+                swipee_id: swipeeId,
+                direction,
+                message: note,
+                encrypted: !!note,
+                ...(rankedProfile?.recommendation_version
+                  ? { recommendation_version: rankedProfile.recommendation_version }
+                  : {}),
+                ...(rankIdx >= 0 ? { rank_position: rankIdx } : {}),
+                ...(typeof rankedProfile?.compatibility_score === "number"
+                  ? { compatibility_score: rankedProfile.compatibility_score }
+                  : {}),
+              }),
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || "Recording swipe failed");
@@ -851,7 +1038,7 @@ export const useAppStore = create<AppState>()(
         await get().fetchDiscoveryProfiles();
       },
 
-      sendMessage: async (matchId, body, kind = "text", media) => {
+      sendMessage: async (matchId, body, kind = "text", media, replyToMessageId = null) => {
         const { user } = get();
         const isLive = isLiveSession(get());
         const text = body.trim();
@@ -861,26 +1048,53 @@ export const useAppStore = create<AppState>()(
         const address = { match_id: matchId, sender_id: user.id, kind, client_id: clientId };
         const partner = get().matches.find((m) => m.id === matchId)?.other_user;
         if (isLive && !partner) throw new Error("This conversation is not available right now.");
+        const sealedBody = isLive && partner ? sealMessage(address, partner, partner.name, text) : text;
+        const createdAt = new Date().toISOString();
         const optimistic: Message = {
           id: `local-${clientId}`,
           ...address,
-          // Locked straight away, so the text is never written to this device's storage
-          ...(isLive && partner ? { body: sealMessage(address, partner, partner.name, text), encrypted: true } : { body: text }),
-          media_id: media?.id,
-          ...(kind === "image" ? { expires_at: media?.expiresAt || new Date(Date.now() + MEDIA_LIFETIME_MS).toISOString() } : {}),
-          created_at: new Date().toISOString(),
-          status: isLive ? "sending" : "sent",
+          // Locked straight away, so plaintext is NEVER written to persistent storage
+          ...(isLive && partner ? { body: sealedBody, encrypted: true } : { body: text }),
+          media_id: kind === "image" ? (media?.id ?? null) : null,
+          voice_note_id: kind === "voice" ? (media?.id ?? null) : null,
+          voice_duration_ms: kind === "voice" ? (media?.durationMs ?? null) : null,
+          reply_to_message_id: replyToMessageId ?? null,
+          reactions: [],
+          edit_version: 0,
+          ...(kind === "image" || kind === "voice"
+            ? { expires_at: media?.expiresAt || new Date(Date.now() + MEDIA_LIFETIME_MS).toISOString() }
+            : {}),
+          created_at: createdAt,
+          status: isLive ? "pending" : "sent",
         };
 
-        // Show it immediately; the server copy replaces it when it arrives
+        // Show it immediately; enqueue encrypted copy into durable outbox before sending
         get().receiveMessage(optimistic);
 
         if (isLive) {
-          await postMessage(optimistic);
+          set((state) => ({
+            outbox: enqueueEncryptedOutbox(state.outbox, {
+              client_id: clientId,
+              match_id: matchId,
+              sender_id: user.id,
+              body: sealedBody,
+              encrypted: true,
+              kind,
+              media_id: kind === "image" ? (media?.id ?? null) : null,
+              voice_note_id: kind === "voice" ? (media?.id ?? null) : null,
+              voice_duration_ms: kind === "voice" ? (media?.durationMs ?? null) : null,
+              reply_to_message_id: replyToMessageId ?? null,
+              created_at: createdAt,
+              status: "pending",
+              last_error: null,
+            }),
+          }));
+          get().emitTypingStop(matchId);
+          await get().flushOutbox(false);
           return;
         }
 
-        // Offline / demo mode: simulate the match replying
+        // Offline demo mode only (clearly labeled local demo): simulate a reply
         setTimeout(() => {
           const match = get().matches.find((m) => m.id === matchId);
           const partnerName = match?.other_user?.name || "Match";
@@ -888,22 +1102,206 @@ export const useAppStore = create<AppState>()(
             id: `msg-reply-${Date.now()}`,
             match_id: matchId,
             sender_id: match?.user_b === user.id ? match.user_a : match?.user_b || "partner-id",
-            body: `Hey! That sounds awesome. This is a simulated real-time response from ${partnerName}! ⚡`,
+            body: `Hey! Thanks for messaging in offline demo mode (${partnerName}).`,
             kind: "text",
+            reactions: [],
+            edit_version: 0,
             created_at: new Date().toISOString(),
           });
-        }, 2500);
+        }, 1200);
       },
 
       retryMessage: async (clientId) => {
         const msg = get().messages.find((m) => m.client_id === clientId);
-        if (!msg || msg.status !== "failed") return;
+        const queued = get().outbox.find((o) => o.client_id === clientId);
+        if (!msg && !queued) return;
+        if (msg && msg.status !== "failed" && msg.status !== "pending") return;
         set((state) => ({
+          outbox: queued
+            ? updateOutboxStatus(state.outbox, clientId, "pending", null)
+            : msg && msg.encrypted && msg.client_id
+              ? enqueueEncryptedOutbox(state.outbox, {
+                  client_id: msg.client_id,
+                  match_id: msg.match_id,
+                  sender_id: msg.sender_id,
+                  body: msg.body,
+                  encrypted: true,
+                  kind: msg.kind,
+                  media_id: msg.media_id ?? null,
+                  reply_to_message_id: msg.reply_to_message_id ?? null,
+                  created_at: msg.created_at,
+                  status: "pending",
+                  last_error: null,
+                })
+              : state.outbox,
           messages: state.messages.map((m) =>
-            m.client_id === clientId ? { ...m, status: "sending" as MessageStatus } : m
+            m.client_id === clientId ? { ...m, status: "pending" as MessageStatus } : m
           ),
         }));
-        await postMessage(msg);
+        await get().flushOutbox(false);
+      },
+
+      flushOutbox: async (includeFailed = false) => {
+        if (!isLiveSession(get())) return;
+        for (let guard = 0; guard < 100; guard++) {
+          const batch = selectNextDeliverable(get().outbox, includeFailed);
+          if (batch.length === 0) break;
+          await Promise.all(
+            batch.map(async (entry) => {
+              set((state) => ({
+                outbox: updateOutboxStatus(state.outbox, entry.client_id, "sending", null),
+                messages: state.messages.map((m) =>
+                  m.client_id === entry.client_id && !isServerId(m.id) ? { ...m, status: "sending" as MessageStatus } : m
+                ),
+              }));
+              await postOutboxEntry(entry);
+            })
+          );
+        }
+      },
+
+      editMessage: async (matchId, messageId, newText) => {
+        const trimmed = newText.trim();
+        if (!trimmed) throw new Error("Message text cannot be empty.");
+        const { user, messages, matches } = get();
+        const existing = messages.find((m) => m.match_id === matchId && m.id === messageId);
+        if (!user || !existing) throw new Error("Message not found.");
+        if (existing.deleted_at) throw new Error("Deleted messages cannot be edited.");
+
+        if (!isLiveSession(get())) {
+          set((s) => ({
+            messages: s.messages.map((m) =>
+              m.id === messageId
+                ? { ...m, body: trimmed, edited_at: new Date().toISOString(), edit_version: (m.edit_version ?? 0) + 1 }
+                : m
+            ),
+          }));
+          return;
+        }
+
+        const partner = matches.find((m) => m.id === matchId)?.other_user;
+        if (!partner || !existing.client_id) throw new Error("This message cannot be edited right now.");
+        const currentVersion = existing.edit_version ?? 0;
+        const nextVersion = currentVersion + 1;
+        const sealedBody = sealMessageEdit(
+          { ...existing, client_id: existing.client_id },
+          nextVersion,
+          partner,
+          partner.name,
+          trimmed
+        );
+        const updated = await apiJson<Message>(`/api/matches/${matchId}/messages/${messageId}`, {
+          method: "PATCH",
+          body: JSON.stringify({ body: sealedBody, encrypted: true, expected_version: currentVersion }),
+        });
+        get().receiveMessage(updated);
+      },
+
+      deleteMessage: async (matchId, messageId) => {
+        const applyTombstone = (deletedAt: string, deletedBy: string) => {
+          set((state) => {
+            const messages = state.messages.map((m) =>
+              m.id === messageId && m.match_id === matchId
+                ? { ...m, body: "", encrypted: false, media_id: null, deleted_at: deletedAt, deleted_by: deletedBy, pinned_at: null, pinned_by: null, reactions: [] }
+                : m
+            );
+            const matches = state.matches.map((m) =>
+              m.id === matchId && m.last_message?.id === messageId
+                ? { ...m, last_message: { ...m.last_message, body: "", encrypted: false, deleted_at: deletedAt, deleted_by: deletedBy } }
+                : m
+            );
+            return { messages, matches };
+          });
+        };
+
+        if (!isLiveSession(get())) {
+          applyTombstone(new Date().toISOString(), get().user?.id ?? "");
+          return;
+        }
+        const data = await apiJson<{ deleted_at: string; deleted_by: string }>(`/api/matches/${matchId}/messages/${messageId}`, {
+          method: "DELETE",
+        });
+        applyTombstone(data.deleted_at, data.deleted_by);
+      },
+
+      setMessageReaction: async (matchId, messageId, emoji) => {
+        const me = get().user?.id;
+        if (!me) return;
+        const apply = (updatedAt: string) => {
+          set((state) => ({
+            messages: state.messages.map((m) => {
+              if (m.id !== messageId || m.match_id !== matchId || m.deleted_at) return m;
+              const others = (m.reactions ?? []).filter((r) => r.user_id !== me);
+              return { ...m, reactions: [...others, { user_id: me, emoji, updated_at: updatedAt }] };
+            }),
+          }));
+        };
+        apply(new Date().toISOString());
+        if (!isLiveSession(get())) return;
+        const data = await apiJson<{ updated_at: string }>(`/api/matches/${matchId}/messages/${messageId}/reaction`, {
+          method: "PUT",
+          body: JSON.stringify({ emoji }),
+        });
+        apply(data.updated_at);
+      },
+
+      removeMessageReaction: async (matchId, messageId) => {
+        const me = get().user?.id;
+        if (!me) return;
+        set((state) => ({
+          messages: state.messages.map((m) =>
+            m.id === messageId && m.match_id === matchId
+              ? { ...m, reactions: (m.reactions ?? []).filter((r) => r.user_id !== me) }
+              : m
+          ),
+        }));
+        if (!isLiveSession(get())) return;
+        await apiJson(`/api/matches/${matchId}/messages/${messageId}/reaction`, { method: "DELETE" });
+      },
+
+      pinMessage: async (matchId, messageId) => {
+        const me = get().user?.id ?? "";
+        const apply = (pinnedAt: string, pinnedBy: string) => {
+          set((state) => ({
+            messages: state.messages.map((m) => {
+              if (m.match_id !== matchId) return m;
+              if (m.id === messageId) return { ...m, pinned_at: pinnedAt, pinned_by: pinnedBy };
+              return m.pinned_at ? { ...m, pinned_at: null, pinned_by: null } : m;
+            }),
+          }));
+        };
+        if (!isLiveSession(get())) {
+          apply(new Date().toISOString(), me);
+          return;
+        }
+        const data = await apiJson<{ pinned_at: string; pinned_by: string }>(`/api/matches/${matchId}/messages/${messageId}/pin`, {
+          method: "POST",
+        });
+        apply(data.pinned_at, data.pinned_by);
+      },
+
+      unpinMessage: async (matchId, messageId) => {
+        set((state) => ({
+          messages: state.messages.map((m) =>
+            m.match_id === matchId && m.id === messageId ? { ...m, pinned_at: null, pinned_by: null } : m
+          ),
+        }));
+        if (!isLiveSession(get())) return;
+        await apiJson(`/api/matches/${matchId}/messages/${messageId}/pin`, { method: "DELETE" });
+      },
+
+      emitTypingStart: (matchId) => {
+        if (!isLiveSession(get()) || !matchId) return;
+        const now = Date.now();
+        if (now - (lastTypingSentAt[matchId] ?? 0) < 1000) return;
+        lastTypingSentAt[matchId] = now;
+        socketConnection?.emit("typing:start", { match_id: matchId });
+      },
+
+      emitTypingStop: (matchId) => {
+        if (!isLiveSession(get()) || !matchId) return;
+        delete lastTypingSentAt[matchId];
+        socketConnection?.emit("typing:stop", { match_id: matchId });
       },
 
       // Single entry point for every message: optimistic, HTTP response, socket push, mock reply.
@@ -911,12 +1309,16 @@ export const useAppStore = create<AppState>()(
       // unread count in sync.
       removeConnection: (matchId, userId) => {
         connectionRevision++;
-        if (matchId) delete lastReadSent[matchId];
+        if (matchId) {
+          delete lastReadSent[matchId];
+          clearPartnerTyping(matchId);
+        }
         set((state) => {
           const threads = { ...state.threads };
           if (matchId) delete threads[matchId];
           return {
             threads,
+            outbox: matchId ? state.outbox.filter((o) => o.match_id !== matchId) : state.outbox,
             closedMatches: matchId && !state.closedMatches.includes(matchId) ? [...state.closedMatches, matchId] : state.closedMatches,
             matches: state.matches.filter(match => match.id !== matchId),
             messages: state.messages.filter(message => message.match_id !== matchId),
@@ -942,15 +1344,15 @@ export const useAppStore = create<AppState>()(
             isNew = true;
           } else {
             const existing = state.messages[idx];
-            // A confirmed server copy always wins over the local optimistic one
-            if (isServerId(existing.id) && !isServerId(message.id)) return {};
+            const merged = mergeMessageSafely(existing, message, me);
+            if (merged === existing) return {};
             messages = [...state.messages];
-            messages[idx] = {
-              ...existing,
-              ...message,
-              status: message.sender_id === me ? message.status ?? "sent" : undefined,
-            };
+            messages[idx] = merged;
           }
+
+          const outbox = isServerId(message.id) && message.client_id
+            ? markOutboxDelivered(state.outbox, message.client_id)
+            : state.outbox;
 
           const fromOther = message.sender_id !== me;
           const matches = state.matches.map((m) => {
@@ -963,7 +1365,7 @@ export const useAppStore = create<AppState>()(
             };
           });
 
-          return { messages, matches };
+          return { messages, matches, outbox };
         });
       },
 
@@ -1132,6 +1534,8 @@ export const useAppStore = create<AppState>()(
             void get().fetchStories();
             const open = get().activeThreadId;
             if (open) get().loadThread(open);
+            // Flush any encrypted messages queued while offline in strict FIFO order
+            void get().flushOutbox(true);
           });
 
           conn.on("disconnect", reason => {
@@ -1160,10 +1564,33 @@ export const useAppStore = create<AppState>()(
 
           conn.on("new_message", (message: Message) => {
             if (conn !== socketConnection) return;
+            if (get().closedMatches.includes(message.match_id)) return;
+            clearPartnerTyping(message.match_id);
             get().receiveMessage(message);
             // Reading the thread right now: tell the sender it's been seen
             if (get().activeThreadId === message.match_id) {
               get().markThreadRead(message.match_id);
+              return;
+            }
+            const me = get().user;
+            if (me && message.sender_id !== me.id) {
+              const match = get().matches.find((m) => m.id === message.match_id);
+              const notifStore = useNotificationStore.getState();
+              const { prefs } = notifStore.getAccountState(me.id);
+              let preview = message.kind === "image" ? "Sent you a photo" : "Sent you a new message";
+              if (prefs.showMessagePreview && message.kind !== "image") {
+                const { keys, trusted } = useEncryption.getState();
+                const plain = readMessage({ keys, trusted }, message, me.id, match?.other_user);
+                if (plain) preview = plain;
+              }
+              notifStore.pushLiveNotification(me.id, {
+                notificationId: `notif-msg-${message.id}`,
+                type: "message",
+                title: match?.other_user?.name || "New Message",
+                body: preview,
+                avatar: match?.other_user?.photos?.[0],
+                matchId: message.match_id,
+              });
             }
           });
 
@@ -1180,6 +1607,67 @@ export const useAppStore = create<AppState>()(
             }));
           });
 
+          conn.on("message_updated", (message: Message) => {
+            if (conn !== socketConnection || get().closedMatches.includes(message.match_id)) return;
+            get().receiveMessage(message);
+          });
+
+          conn.on("message_deleted", (evt: { match_id: string; message_id: number; deleted_at: string; deleted_by: string }) => {
+            if (conn !== socketConnection || get().closedMatches.includes(evt.match_id)) return;
+            set((state) => ({
+              messages: state.messages.map((m) =>
+                m.match_id === evt.match_id && m.id === evt.message_id
+                  ? { ...m, body: "", encrypted: false, media_id: null, deleted_at: evt.deleted_at, deleted_by: evt.deleted_by, pinned_at: null, pinned_by: null, reactions: [] }
+                  : m
+              ),
+              matches: state.matches.map((m) =>
+                m.id === evt.match_id && m.last_message?.id === evt.message_id
+                  ? { ...m, last_message: { ...m.last_message, body: "", encrypted: false, deleted_at: evt.deleted_at, deleted_by: evt.deleted_by } }
+                  : m
+              ),
+            }));
+          });
+
+          conn.on("message_reaction", (evt: { match_id: string; message_id: number; user_id: string; emoji: string | null; action: "set" | "removed"; updated_at?: string }) => {
+            if (conn !== socketConnection || get().closedMatches.includes(evt.match_id)) return;
+            set((state) => ({
+              messages: state.messages.map((m) => {
+                if (m.match_id !== evt.match_id || m.id !== evt.message_id || m.deleted_at) return m;
+                const others = (m.reactions ?? []).filter((r) => r.user_id !== evt.user_id);
+                if (evt.action === "removed" || !evt.emoji) return { ...m, reactions: others };
+                return { ...m, reactions: [...others, { user_id: evt.user_id, emoji: evt.emoji, updated_at: evt.updated_at }] };
+              }),
+            }));
+          });
+
+          conn.on("message_pinned", (evt: { match_id: string; message_id: number; pinned_at: string | null; pinned_by: string | null }) => {
+            if (conn !== socketConnection || get().closedMatches.includes(evt.match_id)) return;
+            set((state) => ({
+              messages: state.messages.map((m) => {
+                if (m.match_id !== evt.match_id) return m;
+                if (m.id === evt.message_id) return { ...m, pinned_at: evt.pinned_at, pinned_by: evt.pinned_by };
+                if (evt.pinned_at && m.pinned_at) return { ...m, pinned_at: null, pinned_by: null };
+                return m;
+              }),
+            }));
+          });
+
+          conn.on("typing:start", (evt: { match_id: string; user_id: string; expires_in_ms?: number }) => {
+            if (conn !== socketConnection || !evt?.match_id || evt.user_id === get().user?.id) return;
+            if (get().closedMatches.includes(evt.match_id)) return;
+            if (typingExpireTimers[evt.match_id]) clearTimeout(typingExpireTimers[evt.match_id]);
+            set((state) => ({ typingByMatch: { ...state.typingByMatch, [evt.match_id]: true } }));
+            const ttl = Math.min(Math.max(evt.expires_in_ms ?? 5500, 1000), 10000);
+            typingExpireTimers[evt.match_id] = setTimeout(() => clearPartnerTyping(evt.match_id), ttl);
+          });
+
+          conn.on("typing:stop", (evt: { match_id: string; user_id: string }) => {
+            if (conn !== socketConnection || !evt?.match_id) return;
+            clearPartnerTyping(evt.match_id);
+          });
+
+          bindCallSocket(conn);
+
           // A match came online / went offline (sent only to their matches)
           conn.on("status_change", (evt: { userId: string; is_online: boolean }) => {
             set((state) => ({
@@ -1190,8 +1678,41 @@ export const useAppStore = create<AppState>()(
           });
 
           // A match was created (possibly by the other person): refresh the list
-          conn.on("match_created", () => {
-            get().fetchMatches();
+          conn.on("match_created", async (evt?: { match_id?: string }) => {
+            const existingIds = new Set(get().matches.map((m) => m.id));
+            await get().fetchMatches();
+            const me = get().user;
+            if (!me || conn !== socketConnection) return; // Signed out while the list was loading
+            const created = evt?.match_id
+              ? get().matches.find((m) => m.id === evt.match_id)
+              : get().matches.find((m) => !existingIds.has(m.id));
+            if (created && get().activeMatch?.match.id !== created.id) {
+              useNotificationStore.getState().pushLiveNotification(me.id, {
+                notificationId: `notif-match-${created.id}`,
+                type: "match",
+                title: created.other_user?.name || "New Match!",
+                body: "You matched! Tap to start chatting.",
+                avatar: created.other_user?.photos?.[0],
+                matchId: created.id,
+              });
+            }
+          });
+
+          // Someone liked your profile: refresh Likes You and notify in real time
+          conn.on("like_received", async (evt?: { from_user_id?: string; direction?: string }) => {
+            await get().fetchLikesYou();
+            const me = get().user;
+            if (!me || conn !== socketConnection) return;
+            const liker = evt?.from_user_id
+              ? get().likesYou.find((p) => p.id === evt.from_user_id)
+              : undefined;
+            useNotificationStore.getState().pushLiveNotification(me.id, {
+              notificationId: liker ? `notif-like-${liker.id}` : undefined,
+              type: "like",
+              title: liker?.name || "New Like",
+              body: evt?.direction === "super" ? "Super-liked your profile!" : "Liked your profile!",
+              avatar: liker?.photos?.[0],
+            });
           });
         }
 
@@ -1209,6 +1730,8 @@ export const useAppStore = create<AppState>()(
         await get().fetchStories();
         const open = get().activeThreadId;
         if (open) await get().loadThread(open);
+        await get().flushOutbox(true);
+        void useCallStore.getState().syncActiveCallFromServer();
       },
 
       fetchStories: async () => {
@@ -1223,11 +1746,11 @@ export const useAppStore = create<AppState>()(
       },
 
       expireMedia: () => set(state => {
-        const messages = state.messages.filter(message => message.kind !== "image" || isMediaActive(message));
+        const messages = state.messages.filter(message => (message.kind !== "image" && message.kind !== "voice") || isMediaActive(message));
         return {
           stories: state.stories.filter(story => isMediaActive(story)),
           messages,
-          matches: state.matches.map(match => match.last_message?.kind === "image" && !isMediaActive(match.last_message)
+          matches: state.matches.map(match => (match.last_message?.kind === "image" || match.last_message?.kind === "voice") && !isMediaActive(match.last_message)
             ? { ...match, last_message: messages.filter(message => message.match_id === match.id).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0] || null } : match),
         };
       }),
@@ -1267,16 +1790,18 @@ export const useAppStore = create<AppState>()(
       // Prevent trying to serialize the live socket connection reference
       partialize: (state) => state.user?.is_demo ? {
         user: null, session: false, profileSetupComplete: false, isDemo: false,
-        swipes: [], matches: [], messages: [], stories: [],
+        swipes: [], matches: [], messages: [], outbox: [], stories: [],
       } : ({
         user: state.user,
         session: state.session,
         profileSetupComplete: state.profileSetupComplete,
         isDemo: state.isDemo,
-        // threads / activeThreadId are session-only
+        // threads / activeThreadId / typingByMatch are session-only
         swipes: state.swipes,
         matches: state.matches,
         messages: state.messages,
+        // Persist ONLY encrypted outbox items (never plaintext drafts)
+        outbox: state.outbox.filter((o) => o.encrypted === true),
         stories: state.stories,
       }),
     }
@@ -1295,42 +1820,62 @@ configureApi({
   },
 });
 
-// Sends (or re-sends) a message to the backend. The client_id makes retries safe:
+// Sends (or re-sends) an encrypted outbox entry to the backend. The client_id makes retries safe:
 // the server returns the stored copy instead of creating a duplicate.
-async function postMessage(msg: Message, mayRetry = true): Promise<void> {
-  const markFailed = () =>
+async function postOutboxEntry(entry: OutboxEntry, mayRetry = true): Promise<void> {
+  const markFailed = (reason?: string) =>
     useAppStore.setState((state) => ({
+      outbox: updateOutboxStatus(state.outbox, entry.client_id, "failed", reason ?? "Send failed"),
       messages: state.messages.map((m) =>
-        m.client_id === msg.client_id && !isServerId(m.id) ? { ...m, status: "failed" as MessageStatus } : m
+        m.client_id === entry.client_id && !isServerId(m.id) ? { ...m, status: "failed" as MessageStatus } : m
       ),
     }));
 
   if (!isLiveSession(useAppStore.getState())) {
-    markFailed();
+    markFailed("Offline");
     return;
   }
 
   try {
-    const body = lockedForNow(msg);
-    const res = await authFetch(`/api/matches/${msg.match_id}/messages`, {
+    const msgStub: Message = {
+      id: `local-${entry.client_id}`,
+      client_id: entry.client_id,
+      match_id: entry.match_id,
+      sender_id: entry.sender_id,
+      body: entry.body,
+      encrypted: true,
+      kind: entry.kind,
+      media_id: entry.media_id ?? null,
+      reply_to_message_id: entry.reply_to_message_id ?? null,
+      created_at: entry.created_at,
+    };
+    const body = lockedForNow(msgStub);
+    const res = await authFetch(`/api/matches/${entry.match_id}/messages`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ body, kind: msg.kind, client_id: msg.client_id, encrypted: true, media_id: msg.media_id ?? undefined }),
+      body: JSON.stringify({
+        body,
+        kind: entry.kind,
+        client_id: entry.client_id,
+        encrypted: true,
+        media_id: entry.media_id ?? undefined,
+        voice_note_id: entry.voice_note_id ?? undefined,
+        reply_to_message_id: entry.reply_to_message_id ?? undefined,
+      }),
     });
     const data = await res.json().catch(() => ({}));
     if (res.status === 409 && data.code === "key_changed" && mayRetry) {
-      // Learn the new key, then try once more. If the member has to accept it first, lockedForNow throws and the message waits.
       const { user, fetchMatches } = useAppStore.getState();
       if (user) await useEncryption.getState().start(user.id, !!user.is_demo);
       await fetchMatches();
-      return postMessage(msg, false);
+      return postOutboxEntry(entry, false);
     }
     if (!res.ok) throw new Error(data.error || `Send failed (${res.status})`);
     const state = useAppStore.getState();
-    if (state.user?.id === msg.sender_id) state.receiveMessage({ ...data, status: "sent" });
+    if (state.user?.id === entry.sender_id) state.receiveMessage({ ...data, status: "sent" });
   } catch (e) {
     console.error("Send message failed:", e);
-    markFailed();
+    markFailed(e instanceof Error ? e.message : "Send failed");
   }
 }
 

@@ -14,6 +14,8 @@ const db = require("./db");
 const logger = require("./logger");
 const { authenticateToken } = require("./auth");
 const { requireAdult } = require("./eligibility");
+const { sanitizePublicImage } = require("./safety/mediaModeration");
+const objectStorage = require("./infra/objectStorage");
 
 const router = express.Router();
 
@@ -35,28 +37,43 @@ function detectImageType(buf) {
 async function storeImage(buffer, { ownerId = null, source = null } = {}) {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) throw new Error("Image is empty");
   if (buffer.length > MAX_IMAGE_BYTES) throw new Error("Image is larger than 5 MB");
-  const contentType = detectImageType(buffer);
-  if (!contentType) throw new Error("Only JPEG, PNG, WebP or GIF images are supported");
+  const sanitized = sanitizePublicImage(buffer, { allowGif: true });
+  if (!sanitized.ok) {
+    throw new Error(sanitized.error || "Only JPEG, PNG, WebP or GIF images are supported");
+  }
+  const contentType = sanitized.contentType;
+  const safeBuffer = sanitized.buffer;
   if (ownerId) {
     const count = await db.query("SELECT COUNT(*)::int AS n FROM images WHERE owner_id = $1", [ownerId]);
     if (count.rows[0].n >= MAX_IMAGES_PER_USER) throw new Error("Upload limit reached (too many stored photos)");
   }
 
+  const id = crypto.randomUUID();
+  const sha256 = crypto.createHash("sha256").update(safeBuffer).digest("hex");
+  const stored = await objectStorage.putObject(objectStorage.buildObjectKey("images", id), safeBuffer, { contentType });
   const result = await db.query(
-    `INSERT INTO images (id, owner_id, content_type, data, bytes, source)
-     VALUES ($1, $2, $3, $4, $5, $6)
+    `INSERT INTO images (id, owner_id, content_type, data, bytes, source, sha256, storage_driver, storage_key, storage_sha256)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      ON CONFLICT (source) DO UPDATE SET source = EXCLUDED.source
      RETURNING id`,
-    [crypto.randomUUID(), ownerId, contentType, buffer, buffer.length, source]
+    [id, ownerId, contentType, stored.inlineBytes, safeBuffer.length, source, sha256, stored.driver, stored.key, stored.sha256]
   );
-  const id = result.rows[0].id;
-  return { id, url: `/api/images/${id}` };
+  const storedId = result.rows[0].id;
+  return { id: storedId, url: `/api/images/${storedId}`, metadata_stripped: sanitized.metadataStripped };
 }
 
 const uploadLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
   limit: 40,
   message: { error: "Too many uploads. Please try again in a few minutes." },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+const readLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: parseInt(process.env.IMAGE_READ_RATE_LIMIT, 10) || 300,
+  message: { error: "Too many image requests. Please try again shortly." },
   standardHeaders: true,
   legacyHeaders: false,
 });
@@ -85,21 +102,32 @@ router.post("/", uploadLimiter, authenticateToken, requireAdult, express.json({ 
 });
 
 // Route: serve an image
-router.get("/:id", async (req, res) => {
+router.get("/:id", readLimiter, async (req, res) => {
   if (!UUID_RE.test(req.params.id)) {
     return res.status(404).json({ error: "Image not found" });
   }
   try {
-    const result = await db.query("SELECT content_type, data FROM images WHERE id = $1", [req.params.id]);
+    const result = await db.query(
+      "SELECT content_type, data, storage_driver, storage_key, storage_sha256 FROM images WHERE id = $1 AND moderation_status = 'approved'",
+      [req.params.id]
+    );
     const image = result.rows[0];
     if (!image) return res.status(404).json({ error: "Image not found" });
+    let bytes;
+    try {
+      bytes = await objectStorage.readMediaBytes(image);
+    } catch (storageErr) {
+      logger.error("image storage read failed", storageErr, { id: req.params.id });
+      return res.status(503).json({ error: "Image storage temporarily unavailable" });
+    }
+    if (!bytes) return res.status(404).json({ error: "Image not found" });
 
     res.set({
       "Content-Type": image.content_type,
       "Cache-Control": "public, max-age=31536000, immutable", // ids never change content
       "Cross-Origin-Resource-Policy": "cross-origin", // the app runs on another origin
     });
-    res.send(image.data);
+    res.send(bytes);
   } catch (err) {
     logger.error("image fetch failed", err);
     res.status(500).json({ error: "Internal server error fetching image" });

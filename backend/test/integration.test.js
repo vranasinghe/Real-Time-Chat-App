@@ -417,6 +417,43 @@ test("swipe validation and one match per pair", async () => {
   assert.equal(rows[0].n, 1);
 });
 
+test("a like is announced once, and only when it shows up in the other member's Likes You", async () => {
+  const ann = await signUpNative("Ann");
+  const ben = await signUpNative("Ben");
+  const cat = await signUpNative("Cat");
+  const socket = await nativeSocket(ben.c);
+  let events = [];
+  socket.on("like_received", (e) => events.push(["like", e]));
+  socket.on("match_created", () => events.push(["match"]));
+  const swipe = (from, to, direction) => from.c.call("POST", "/api/swipes", { swipee_id: to.user.id, direction });
+  // Each step ends with an event of our own on the same socket, so everything before it has arrived.
+  const heard = async () => {
+    const marker = nextEvent(socket, "test_marker");
+    io.to(`user:${ben.user.id}`).emit("test_marker");
+    await marker;
+    const seen = events;
+    events = [];
+    return seen;
+  };
+
+  await swipe(ann, ben, "like");
+  assert.deepEqual(await heard(), [["like", { from_user_id: ann.user.id, direction: "like" }]]);
+
+  for (const direction of ["like", "super", "pass", "like"]) await swipe(ann, ben, direction);
+  assert.deepEqual(await heard(), [], "swiping again on the same member is not news");
+
+  await swipe(ben, ann, "like");
+  assert.deepEqual(await heard(), [["match"]]);
+  await swipe(ann, ben, "like");
+  assert.deepEqual(await heard(), [], "they already matched");
+
+  await swipe(ben, cat, "pass");
+  await swipe(cat, ben, "like");
+  assert.deepEqual(await heard(), [], "Ben passed on Cat, so Cat is not in his Likes You");
+  assert.deepEqual((await ben.c.call("GET", "/api/profiles/likes-you")).data, []);
+  socket.close();
+});
+
 test("web user and phone exchange messages in real time, both directions, no duplicates, history persists", async () => {
   const { a, b, matchId } = await matchedPair();
   const webSock = await webSocket(a.c);
@@ -572,9 +609,10 @@ test("other members coordinates never appear in discovery, likes-you, swipes, ma
     const row = discovery.data.find((p) => p.id === member.user.id);
     assert.ok(row, "discovery still lists the member (functional behaviour preserved)");
     assert.equal(row.name, member.user.name);
-    for (const key of ["id", "name", "birthdate", "gender", "looking_for", "bio", "height_cm", "interests", "photos", "is_online", "match_percent"]) {
+    for (const key of ["id", "name", "age", "gender", "looking_for", "bio", "height_cm", "interests", "photos", "is_online", "match_percent"]) {
       assert.ok(key in row, `discovery rows keep the public field "${key}"`);
     }
+    assert.equal("birthdate" in row, false, "discovery rows never disclose full birthdate");
   }
   assert.deepEqual(coordinateLeaks(discovery.data, secrets), [], "discovery");
 
@@ -1460,7 +1498,8 @@ test("the current migrations upgrade a pre-Phase-1 database without changing exi
       "015_discovery_filters.sql",
       "016_private_demo_rooms.sql",
       "017_private_photos.sql",
-      "018_demo_partner.sql", "019_end_to_end_encryption.sql", "020_admin.sql",
+      "018_demo_partner.sql", "019_end_to_end_encryption.sql", "020_admin.sql", "021_security_and_account_lifecycle.sql", "022_recommendation_indexes.sql", "023_recommendation_evaluation.sql", "024_advanced_messaging.sql", "025_encrypted_voice_messages.sql", "026_ai_assistant_and_photo_quality.sql", "027_safety_risk_and_moderation.sql", "028_notifications_and_durable_jobs.sql", "029_webrtc_calling.sql", "030_scalable_infra_and_storage.sql",
+      "031_private_photo_grants.sql", "032_showcase_expansion_photos.sql", "033_ivy_private_gallery.sql", "034_remove_ivy_dark_beach_photo.sql", "035_cloudinary_storage.sql",
     ]);
     assert.deepEqual(await db.runMigrations({ dir: MIGRATIONS_DIR, targetPool: pool, databaseUrl, env }), [], "re-running changes nothing");
 
@@ -1511,7 +1550,8 @@ test("the current migrations upgrade a pre-Phase-1 database without changing exi
         "015_discovery_filters.sql",
         "016_private_demo_rooms.sql",
         "017_private_photos.sql",
-        "018_demo_partner.sql", "019_end_to_end_encryption.sql", "020_admin.sql",
+        "018_demo_partner.sql", "019_end_to_end_encryption.sql", "020_admin.sql", "021_security_and_account_lifecycle.sql", "022_recommendation_indexes.sql", "023_recommendation_evaluation.sql", "024_advanced_messaging.sql", "025_encrypted_voice_messages.sql", "026_ai_assistant_and_photo_quality.sql", "027_safety_risk_and_moderation.sql", "028_notifications_and_durable_jobs.sql", "029_webrtc_calling.sql", "030_scalable_infra_and_storage.sql",
+        "031_private_photo_grants.sql", "032_showcase_expansion_photos.sql", "033_ivy_private_gallery.sql", "034_remove_ivy_dark_beach_photo.sql", "035_cloudinary_storage.sql",
       ]
     );
   });
@@ -1905,26 +1945,33 @@ test("status photos and video support shared feeds, byte ranges, ownership, and 
   const a = await signUpWeb("status");
   const b = await signUpNative("status-reader");
   const video = Buffer.concat([Buffer.from([0,0,0,24]), Buffer.from("ftypisom"), Buffer.alloc(4), Buffer.from("isommp42")]);
-  for (const [bytes, type] of [[PNG_1PX, "image"], [video, "video"]]) {
-    const uploaded = await uploadMedia(a.c, bytes);
-    assert.equal(uploaded.status, 201);
-    const media = await uploaded.json();
-    const publish = await a.c.call("POST", "/api/stories", { media_id: media.id });
-    assert.equal(publish.status, 201);
-    assert.equal(publish.data.media_type, type);
-    assert.equal((await a.c.call("POST", "/api/stories", { media_id: media.id })).status, 200);
-    const feed = await b.c.call("GET", "/api/stories");
-    assert.ok(feed.data.some(s => s.id === publish.data.id));
-    assert.equal((await b.c.call("DELETE", `/api/stories/${publish.data.id}`)).status, 404);
-    const range = await fetch(base + media.url, { headers: { ...mediaHeaders(b.c), Range: "bytes=0-7" } });
-    assert.equal(range.status, 206);
-    assert.deepEqual(Buffer.from(await range.arrayBuffer()), bytes.subarray(0,8));
-    assert.equal((await fetch(base + media.url, { headers: { ...mediaHeaders(b.c), Range: "bytes=99999-" } })).status, 416);
-    await db.query("UPDATE ephemeral_media SET expires_at = NOW() WHERE id = $1", [media.id]);
-    assert.equal((await fetch(base + media.url, { headers: mediaHeaders(b.c) })).status, 404);
-    assert.ok(!(await b.c.call("GET", "/api/stories")).data.some(s => s.id === publish.data.id));
-    await require("../media").cleanupExpiredMedia(io);
-    assert.equal((await db.query("SELECT id FROM stories WHERE id = $1", [publish.data.id])).rowCount, 0);
+  // UPG-07: video stories are disabled by default until a verified video moderation pipeline is enabled
+  assert.equal((await uploadMedia(a.c, video)).status, 403);
+  process.env.VIDEO_STORIES_ENABLED = "true";
+  try {
+    for (const [bytes, type] of [[PNG_1PX, "image"], [video, "video"]]) {
+      const uploaded = await uploadMedia(a.c, bytes);
+      assert.equal(uploaded.status, 201);
+      const media = await uploaded.json();
+      const publish = await a.c.call("POST", "/api/stories", { media_id: media.id });
+      assert.equal(publish.status, 201);
+      assert.equal(publish.data.media_type, type);
+      assert.equal((await a.c.call("POST", "/api/stories", { media_id: media.id })).status, 200);
+      const feed = await b.c.call("GET", "/api/stories");
+      assert.ok(feed.data.some(s => s.id === publish.data.id));
+      assert.equal((await b.c.call("DELETE", `/api/stories/${publish.data.id}`)).status, 404);
+      const range = await fetch(base + media.url, { headers: { ...mediaHeaders(b.c), Range: "bytes=0-7" } });
+      assert.equal(range.status, 206);
+      assert.deepEqual(Buffer.from(await range.arrayBuffer()), bytes.subarray(0,8));
+      assert.equal((await fetch(base + media.url, { headers: { ...mediaHeaders(b.c), Range: "bytes=99999-" } })).status, 416);
+      await db.query("UPDATE ephemeral_media SET expires_at = NOW() WHERE id = $1", [media.id]);
+      assert.equal((await fetch(base + media.url, { headers: mediaHeaders(b.c) })).status, 404);
+      assert.ok(!(await b.c.call("GET", "/api/stories")).data.some(s => s.id === publish.data.id));
+      await require("../media").cleanupExpiredMedia(io);
+      assert.equal((await db.query("SELECT id FROM stories WHERE id = $1", [publish.data.id])).rowCount, 0);
+    }
+  } finally {
+    delete process.env.VIDEO_STORIES_ENABLED;
   }
 });
 

@@ -8,8 +8,12 @@ const config = require("./config");
 const logger = require("./logger");
 const session = require("./session");
 const eligibility = require("./eligibility");
+const objectStorage = require("./infra/objectStorage");
 const { disconnectUser, emitToUsers } = require("./realtime");
 const catalogue = require("./data/showcase-profiles.json");
+const IVY_SAMPLE_PHOTO = fs.readFileSync(path.join(__dirname, "public", "profiles", "ivy-tennis.png"));
+const IVY_PRIVATE_BEACH_PHOTO = fs.readFileSync(path.join(__dirname, "private-fixtures", "ivy-beach.png"));
+const MAX_ACTIVE_DEMO_ROOMS = Math.max(1, parseInt(process.env.DEMO_MAX_ACTIVE_ROOMS, 10) || 100);
 
 const router = express.Router();
 const invites = rateLimit({
@@ -80,6 +84,13 @@ async function loadPersona(q, room, role) {
 }
 
 async function createRoom(q, role) {
+  await q("DELETE FROM demo_rooms WHERE expires_at <= now()");
+  const active = await q("SELECT COUNT(*)::int AS n FROM demo_rooms WHERE expires_at > now()");
+  if ((active.rows[0]?.n ?? 0) >= MAX_ACTIVE_DEMO_ROOMS) {
+    const err = new Error("demo_capacity_reached");
+    err.code = "demo_capacity_reached";
+    throw err;
+  }
   const id = randomUUID();
   const partner = role === "alex" ? "elena" : role;
   const room = (await q(
@@ -93,7 +104,7 @@ async function createRoom(q, role) {
   const participants = profiles.map(p => p.id).sort();
   for (const p of catalogue) {
     if (p.key === partner) continue; // already in the room as a real chat partner
-    const [city, languages, intention] = sampleDetails[p.key] ?? [null, [], null];
+    const [city, languages, intention] = sampleDetails[p.key] ?? [p.city ?? null, p.languages ?? [], p.relationship_intention ?? null];
     profiles.push({
       ...p, id: `demo-${id}-showcase-${p.key}`,
       photos: showcasePhotos(p),
@@ -113,11 +124,14 @@ async function createRoom(q, role) {
   await q("INSERT INTO matches (id, user_a, user_b, expires_at) VALUES ($1, $2, $3, $4)",
     [matchId(id), ...participants, room.expires_at]);
   const ivyId = partner === "ivy" ? personaId(id, "ivy") : `demo-${id}-showcase-ivy`;
-  const ivyPhoto = fs.readFileSync(path.join(__dirname, "public", "profiles", "ivy-tennis.png"));
-  await q(
-    "INSERT INTO private_photos (id, owner_id, content_type, data, bytes) VALUES ($1, $2, 'image/png', $3, $4)",
-    [randomUUID(), ivyId, ivyPhoto, ivyPhoto.length]
-  );
+  for (const photo of [IVY_SAMPLE_PHOTO, IVY_PRIVATE_BEACH_PHOTO]) {
+    const photoId = randomUUID();
+    const stored = await objectStorage.putObject(objectStorage.buildObjectKey("private-photos", photoId), photo, { contentType: "image/png" });
+    await q(
+      "INSERT INTO private_photos (id, owner_id, content_type, data, bytes, storage_driver, storage_key, storage_sha256) VALUES ($1, $2, 'image/png', $3, $4, $5, $6, $7)",
+      [photoId, ivyId, stored.inlineBytes, photo.length, stored.driver, stored.key, stored.sha256]
+    );
+  }
   return { room, user: await loadPersona(q, id, role) };
 }
 
@@ -159,6 +173,9 @@ router.post("/", enabled, invites, async (req, res) => {
     const { room, user } = await db.withTransaction(q => createRoom(q, role));
     return sendDemo(res, room, user);
   } catch (err) {
+    if (err.code === "demo_capacity_reached") {
+      return res.status(503).json({ error: "Live demo is temporarily at capacity. Please try again shortly.", code: "demo_capacity_reached" });
+    }
     logger.error("Demo room creation failed", err);
     return res.status(500).json({ error: "Could not start the demo. Try again." });
   }

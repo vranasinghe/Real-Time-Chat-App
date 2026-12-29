@@ -13,6 +13,9 @@ const config = require("./config");
 const logger = require("./logger");
 const mailer = require("./mailer");
 const session = require("./session");
+const { disconnectUser } = require("./realtime");
+const { enqueueNotification, disableAllUserDevices } = require("./notifications/service");
+const { terminateActiveCallsForUser } = require("./calls/service");
 const { hashPassword, passwordProblem } = require("./passwords");
 const { POLICY_VERSIONS } = require("./policies");
 
@@ -25,7 +28,8 @@ const RESEND_COOLDOWN_SECONDS = 60;
 const asString = (v) => (typeof v === "string" ? v : "");
 const normEmail = (v) => asString(v).trim().toLowerCase();
 
-const codeHash = (id, code) => crypto.createHmac("sha256", config.jwtSecret).update(`${id}:${code}`).digest("hex");
+const otpHmacKey = () => Buffer.from(crypto.hkdfSync("sha256", config.jwtSecret, "", "dateza-auth-code-v1", 32));
+const codeHash = (id, code) => crypto.createHmac("sha256", otpHmacKey()).update(`${id}:${code}`).digest("hex");
 
 // Creates a code for the user (replacing any active one). Returns { code } or { cooldown: true }.
 async function issueCode(userId, purpose) {
@@ -178,11 +182,13 @@ router.post("/password-reset/confirm", requireMail, confirmLimiter, async (req, 
     const ok = user ? await consumeCode(user.id, "password_reset", code) : false;
     if (!ok) return res.status(400).json({ error: "That code is wrong or has expired", code: "invalid_code" });
 
-    // New password, and every existing session (all devices) is signed out
+    // New password, and every existing session (all devices + live sockets) is signed out
     await db.query("UPDATE profiles SET password = $1, token_version = token_version + 1 WHERE id = $2", [
       await hashPassword(req.body.new_password),
       user.id,
     ]);
+    await terminateActiveCallsForUser(req.app.get("socketio"), user.id, "session_revoked").catch(() => {});
+    disconnectUser(req.app.get("socketio"), user.id);
     res.status(200).json({ ok: true });
   } catch (err) {
     logger.error("password-reset confirm failed", err);
@@ -209,8 +215,18 @@ router.post("/change-password", session.authenticateToken, confirmLimiter, async
       "UPDATE profiles SET password = $1, token_version = token_version + 1 WHERE id = $2 RETURNING *",
       [await hashPassword(next), req.user.id]
     );
+    await enqueueNotification(db.query, {
+      userId: req.user.id,
+      type: "security_alert",
+      entityId: req.user.id,
+      deepLink: "/profile/privacy-account",
+      dedupeKey: `sec:pw:${req.user.id}:${updated.rows[0].token_version}`,
+      customCode: "password_changed",
+    });
     delete updated.rows[0].password;
-    // Other devices are signed out; this one continues with a fresh session
+    // Other devices and existing sockets are signed out; this client reconnects with its fresh session
+    await terminateActiveCallsForUser(req.app.get("socketio"), req.user.id, "session_revoked").catch(() => {});
+    disconnectUser(req.app.get("socketio"), req.user.id);
     session.sendSession(req, res, updated.rows[0]);
   } catch (err) {
     logger.error("change-password failed", err);
@@ -220,7 +236,22 @@ router.post("/change-password", session.authenticateToken, confirmLimiter, async
 
 router.post("/logout-all", session.authenticateToken, async (req, res) => {
   try {
-    await db.query("UPDATE profiles SET token_version = token_version + 1 WHERE id = $1", [req.user.id]);
+    const updated = await db.query(
+      "UPDATE profiles SET token_version = token_version + 1 WHERE id = $1 RETURNING token_version",
+      [req.user.id]
+    );
+    await disableAllUserDevices(req.user.id);
+    await enqueueNotification(db.query, {
+      userId: req.user.id,
+      type: "security_alert",
+      entityId: req.user.id,
+      deepLink: "/profile/privacy-account",
+      dedupeKey: `sec:logoutall:${req.user.id}:${updated.rows[0]?.token_version ?? Date.now()}`,
+      customCode: "sessions_revoked",
+      skipPush: true,
+    });
+    await terminateActiveCallsForUser(req.app.get("socketio"), req.user.id, "session_revoked").catch(() => {});
+    disconnectUser(req.app.get("socketio"), req.user.id);
     session.clearSessionCookie(res);
     res.status(200).json({ ok: true });
   } catch (err) {

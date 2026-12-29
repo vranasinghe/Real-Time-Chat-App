@@ -56,3 +56,19 @@
   background: rgba(124, 92, 255, 0.6);
 }
 
+/* UPG-11 Accessibility: high-contrast keyboard focus ring & reduced motion support */
+:focus-visible {
+  outline: 2px solid #C7B8FF;
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+

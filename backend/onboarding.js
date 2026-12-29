@@ -329,6 +329,7 @@ const HANDLERS = {
 };
 
 router.patch("/:step", async (req, res) => {
+  if (req.account?.is_demo) return fail(res, 403, "demo_forbidden", "Demo persona profiles are preconfigured.");
   const step = req.params.step;
   if (!STEP_IDS.has(step)) return fail(res, 404, "unknown_step", "Unknown onboarding step");
   try {
@@ -350,6 +351,7 @@ router.patch("/:step", async (req, res) => {
 });
 
 router.post("/complete", async (req, res) => {
+  if (req.account?.is_demo) return fail(res, 403, "demo_forbidden", "Demo persona profiles are preconfigured.");
   try {
     const loaded = await loadState(req.user.id);
     if (!loaded) return fail(res, 404, "not_found", "User profile not found");

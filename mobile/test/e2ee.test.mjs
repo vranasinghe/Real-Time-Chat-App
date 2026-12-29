@@ -104,3 +104,26 @@ test("the shared vectors still open, so messages stored earlier stay readable an
   }
   assert.deepEqual(e2ee.openBackup(vectors.backup.code, vectors.backup.userId, vectors.backup.sealed), vectors.backup.privateKeys);
 });
+
+test("wrong sender, wrong recipient, cross-conversation replay, and key rotation behave safely", () => {
+  const env = e2ee.sealText(alice, pub(bob), "authenticated payload", context, random);
+  const parsed = e2ee.parseEnvelope(env);
+
+  // Wrong sender in context AAD fails authentication
+  const wrongSenderCtx = e2ee.messageContext({ ...message, sender_id: "eve" });
+  assert.throws(() => e2ee.openText(e2ee.conversationKey(bob, pub(alice)), parsed, wrongSenderCtx));
+
+  // Wrong recipient private key fails authentication
+  assert.throws(() => e2ee.openText(e2ee.conversationKey(eve, pub(alice)), parsed, context));
+
+  // Cross-conversation replay (different match_id) fails authentication
+  const otherMatchCtx = e2ee.messageContext({ ...message, match_id: "match_other" });
+  assert.throws(() => e2ee.openText(e2ee.conversationKey(bob, pub(alice)), parsed, otherMatchCtx));
+
+  // Key rotation: Alice rotates to alice2; old key still opens old message, new key opens new message only
+  const alice2 = e2ee.newPrivateKey(random);
+  const rotatedEnv = e2ee.sealText(alice2, pub(bob), "after rotation", context, random);
+  assert.equal(open(bob, pub(alice2), rotatedEnv), "after rotation");
+  assert.throws(() => open(bob, pub(alice), rotatedEnv), "old key cannot open post-rotation message");
+  assert.equal(open(bob, pub(alice), env), "authenticated payload", "old message stays readable with historical key");
+});

@@ -11,16 +11,31 @@ types.setTypeParser(1082, (value) => value);
 const connectionString = config.databaseUrl;
 
 // SSL: Neon and most hosted Postgres put `sslmode=require` in the URL, which pg honours.
-// Supabase poolers need relaxed verification.
+// Certificate verification stays strict unless DATABASE_SSL_ALLOW_SELF_SIGNED=true is explicitly set.
+const customCa = process.env.DATABASE_CA_CERT ? process.env.DATABASE_CA_CERT.replace(/\\n/g, "\n") : undefined;
+const sslConfig = customCa
+  ? { rejectUnauthorized: true, ca: customCa }
+  : process.env.DATABASE_SSL_ALLOW_SELF_SIGNED === "true"
+  ? { rejectUnauthorized: false }
+  : undefined;
+
+const PG_POOL_MAX = parseInt(process.env.PG_POOL_MAX, 10) || 10;
 const pool = new Pool({
   connectionString: connectionString,
-  ssl: connectionString && (connectionString.includes("supabase.co") || connectionString.includes("supabase.com"))
-    ? { rejectUnauthorized: false }
-    : undefined,
-  max: parseInt(process.env.PG_POOL_MAX, 10) || 10,
+  ssl: sslConfig,
+  max: PG_POOL_MAX,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 10000,
 });
+
+function getPoolStats() {
+  return {
+    total: pool.totalCount,
+    idle: pool.idleCount,
+    waiting: pool.waitingCount,
+    max: PG_POOL_MAX,
+  };
+}
 
 pool.on("error", (err) => {
   logger.error("unexpected error on idle database client", err);
@@ -118,9 +133,37 @@ const initDb = async () => {
     } else {
       await require("./showcaseProfiles").seedShowcaseProfiles((text, params) => pool.query(text, params));
       await markFixturesComplete();
+      await seedIvyPrivatePhoto();
     }
   }
 };
+
+// Only local fictional accounts receive this fixture; it is never automatically shared.
+async function seedIvyPrivatePhoto() {
+  const photo = fs.readFileSync(path.join(__dirname, "private-fixtures", "ivy-beach.png"));
+  const storage = require("./infra/objectStorage");
+  const sha = storage.sha256Hex(photo);
+  const owners = await pool.query(
+    `SELECT p.id FROM profiles p
+     WHERE ((p.id = 'seed-showcase-ivy' AND p.is_demo = false)
+        OR (p.is_demo = true AND p.demo_room_id IS NOT NULL AND
+            p.id IN ('demo-' || p.demo_room_id::text || '-showcase-ivy',
+                     'demo-' || p.demo_room_id::text || '-ivy')))
+       AND NOT EXISTS (SELECT 1 FROM private_photos photo
+                       WHERE photo.owner_id = p.id AND photo.deleted_at IS NULL
+                         AND (photo.data = $1 OR photo.storage_sha256 = $2))`,
+    [photo, sha]
+  );
+  for (const owner of owners.rows) {
+    const id = require("node:crypto").randomUUID();
+    const stored = await storage.putObject(storage.buildObjectKey("private-photos", id), photo, { contentType: "image/png" });
+    await pool.query(
+      `INSERT INTO private_photos (id, owner_id, content_type, data, bytes, storage_driver, storage_key, storage_sha256)
+       VALUES ($1, $2, 'image/png', $3, $4, $5, $6, $7)`,
+      [id, owner.id, stored.inlineBytes, photo.length, stored.driver, stored.key, stored.sha256]
+    );
+  }
+}
 
 // Development fixtures (mock and showcase profiles) stand in for finished, verified members so that
 // discovery, which only lists eligible members, still shows them on a local database. Only ever runs on a
@@ -138,6 +181,7 @@ const markFixturesComplete = async () => {
 module.exports = {
   query: (text, params) => pool.query(text, params),
   pool,
+  getPoolStats,
   initDb,
   runMigrations,
   withTransaction,

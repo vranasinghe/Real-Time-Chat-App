@@ -17,6 +17,7 @@
 
 const config = require("./config");
 const age = require("./age");
+const { summarizeVerification } = require("./verification");
 
 // ---- pure rules ------------------------------------------------------------------------------
 
@@ -25,6 +26,8 @@ const REASON_MESSAGES = Object.freeze({
   account_banned: "This account has been closed for breaking the community rules.",
   account_closed: "This account is closed.",
   account_closing: "This account is being deleted.",
+  account_deactivated: "This account is deactivated. Reactivate it to continue.",
+  policy_reacceptance_required: "Please accept the updated Terms of Service and Privacy Policy to continue.",
   birthdate_required: "Add your date of birth to continue.",
   invalid_birthdate: "The date of birth on this account is not valid. Please enter it again.",
   not_adult: "You must be at least 18 years old to use Dateza.",
@@ -78,6 +81,8 @@ function evaluate(account, { now = new Date(), requireEmail = config.requireEmai
   const closed = statusProblem(account, now);
   if (closed) reasons.push(closed);
   else if (status === "pending_deletion") reasons.push("account_closing");
+  if (account?.deactivated_at) reasons.push("account_deactivated");
+  if (account?.policy_reacceptance_required === true) reasons.push("policy_reacceptance_required");
   const ageProblem = ageReason(account, now);
   if (ageProblem) reasons.push(ageProblem);
   if (requireEmail && !account?.email_verified_at) reasons.push("email_unverified");
@@ -91,6 +96,7 @@ function evaluateAdult(account, { now = new Date() } = {}) {
   const closed = statusProblem(account, now);
   if (closed) reasons.push(closed);
   else if (effectiveStatus(account, now) === "pending_deletion") reasons.push("account_closing");
+  if (account?.deactivated_at) reasons.push("account_deactivated");
   const ageProblem = ageReason(account, now);
   if (ageProblem) reasons.push(ageProblem);
   return { eligible: reasons.length === 0, reason: reasons[0] || null, reasons };
@@ -102,7 +108,13 @@ function withEligibility(row, options) {
   // eslint-disable-next-line no-unused-vars
   const { password, token_version, ...rest } = row;
   const verdict = evaluate(row, options);
-  return { ...rest, email_verified: !!row.email_verified_at, eligibility: { eligible: verdict.eligible, reasons: verdict.reasons } };
+  return {
+    ...rest,
+    email_verified: !!row.email_verified_at,
+    deactivated: !!row.deactivated_at,
+    verification: summarizeVerification(row),
+    eligibility: { eligible: verdict.eligible, reasons: verdict.reasons },
+  };
 }
 
 // ---- Express middleware ----------------------------------------------------------------------
@@ -145,6 +157,7 @@ function candidateSql(alias = "p") {
   const email = config.requireEmailVerification ? `AND ${alias}.email_verified_at IS NOT NULL` : "";
   return `(
     (${alias}.status = 'active' OR (${alias}.status = 'suspended' AND ${alias}.suspended_until IS NOT NULL AND ${alias}.suspended_until <= NOW()))
+    AND ${alias}.deactivated_at IS NULL
     AND ${alias}.profile_completed_at IS NOT NULL
     AND ${alias}.birthdate IS NOT NULL AND ${alias}.birthdate <= ${ADULT_CUTOFF_SQL}
     ${email}

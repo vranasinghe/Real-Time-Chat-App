@@ -10,6 +10,8 @@ import { useAppStore } from "@/lib/store";
 import { useEncryptionSetup } from "@/lib/e2ee/hooks";
 import { MEDIA_LIFETIME_MS } from "@/lib/media";
 import { ResponsiveFrame } from "@/components/common/ResponsiveFrame";
+import { NotificationBanner } from "@/components/NotificationBanner";
+import { IncomingCallOverlay } from "@/components/IncomingCallOverlay";
 import { DarkTheme, ThemeProvider } from "@react-navigation/native";
 import { useFonts } from "expo-font";
 import {
@@ -134,6 +136,8 @@ export default function RootLayout() {
         <ThemeProvider value={CustomPurpleTheme}>
           <StatusBar style="light" />
           <ResponsiveFrame>
+          <NotificationBanner />
+          <IncomingCallOverlay />
           <Stack
             screenOptions={{
               headerShown: false,

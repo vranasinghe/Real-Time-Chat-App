@@ -8,6 +8,8 @@ const logger = require("./logger");
 const age = require("./age");
 const eligibility = require("./eligibility");
 const { POLICY_VERSIONS } = require("./policies");
+const { analyzeTextForScam } = require("./safety/scamDetector");
+const { recordRiskSignal } = require("./safety/riskEngine");
 const { normalizePhotoList } = require("./photoUtils");
 const { hashPassword, needsRehash, passwordProblem } = require("./passwords");
 const session = require("./session");
@@ -32,7 +34,7 @@ const { INTENTIONS, profileDiscoveryFields } = require("./discoveryFields");
 // take the same time and can't be told apart.
 const DUMMY_HASH = bcrypt.hashSync("dateza-dummy-password", 10);
 
-// Brute-force protection: failed logins only, per email + IP.
+// Brute-force protection: failed logins only, per email + IP, plus a per-IP cap against credential stuffing.
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
@@ -41,6 +43,15 @@ const loginLimiter = rateLimit({
   legacyHeaders: false,
   keyGenerator: (req) => `${String(req.body?.email || "").trim().toLowerCase()}|${req.ip}`,
   message: { error: "Too many failed sign-in attempts. Please try again in 15 minutes.", code: "rate_limited" },
+});
+
+const loginIpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: parseInt(process.env.LOGIN_IP_RATE_LIMIT, 10) || 30,
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many failed sign-in attempts from this network. Please try again in 15 minutes.", code: "rate_limited" },
 });
 
 // Registration abuse limit: per IP, on top of the general /api/auth limit.
@@ -135,7 +146,7 @@ router.post("/register", registerLimiter, handleRegister);
 router.post("/signup", registerLimiter, handleRegister);
 
 // Route: User login
-router.post("/login", loginLimiter, async (req, res) => {
+router.post("/login", loginIpLimiter, loginLimiter, async (req, res) => {
   const email = asString(req.body?.email);
   const password = asString(req.body?.password);
   if (!email || !password) {
@@ -318,6 +329,23 @@ router.post("/complete-setup", authenticateToken, async (req, res) => {
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "User profile not found" });
+    }
+
+    if (typeof f.bio === "string" && f.bio.trim()) {
+      const scan = analyzeTextForScam(f.bio);
+      if (scan.suspicious) {
+        await db.query(
+          `INSERT INTO content_moderation_items (id, owner_id, content_type, content_ref_id, status, severity, reasons, is_demo)
+           VALUES ($1, $2, 'profile_bio', $2, 'pending', $3, $4::jsonb, false)`,
+          [crypto.randomUUID(), userId, scan.severity === "high" ? "high" : "medium", JSON.stringify(scan.reasons)]
+        ).catch(() => {});
+        await recordRiskSignal(db.query, {
+          userId,
+          signalType: "suspicious_public_content",
+          reason: `Public bio flagged for human review: ${scan.reasons[0] || "suspicious pattern"}`,
+          metadata: { matched_rules: scan.matched_rules },
+        });
+      }
     }
 
     res.status(200).json({ user: eligibility.withEligibility(result.rows[0]) });

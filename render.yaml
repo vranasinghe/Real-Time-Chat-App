@@ -36,6 +36,8 @@ projects:
               - key: CORS_ORIGIN
                 # Web app origin(s), comma separated. Not a secret.
                 value: https://real-time-chat-app-mobile-nu.vercel.app
+              - key: PUBLIC_BASE_URL
+                value: https://real-time-chat-app-qsrn.onrender.com
               # Public demo sessions use fictional profiles isolated from real members.
               - key: DEMO_LOGIN_ENABLED
                 value: "true"

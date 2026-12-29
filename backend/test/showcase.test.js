@@ -14,6 +14,7 @@ const APP_PHOTOS = path.join(__dirname, "../../mobile/assets/profiles");
 const APP_CATALOG = path.join(APP_PHOTOS, "catalog.json");
 const APP_LOADER = path.join(__dirname, "../../mobile/lib/showcaseProfiles.ts");
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const isWebP = (bytes) => bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP";
 
 // Photos that exist in backend/public/profiles but belong to no catalog entry. They are kept on
 // purpose (not deleted without owner approval). The test below FAILS when an entry here stops
@@ -73,13 +74,14 @@ test("server and app catalogs are identical", () => {
   assert.deepEqual(JSON.parse(fs.readFileSync(APP_CATALOG, "utf8")), profiles);
 });
 
-test("every fixture has valid PNG photos in the backend and app, and the files are identical", () => {
+test("every fixture has valid photos in the backend and app, and the files are identical", () => {
   for (const p of profiles) {
+    assert.ok((p.photo_files || []).length >= 2, `${p.key}: at least two photos`);
     for (const file of p.photo_files || [`${p.key}.png`]) {
       const serverPhoto = fs.readFileSync(path.join(SERVER_PHOTOS, file));
       const appPhoto = fs.readFileSync(path.join(APP_PHOTOS, file));
       assert.ok(serverPhoto.length > 10000, `${p.key}: ${file} is a real image, not a stub`);
-      assert.ok(serverPhoto.subarray(0, 8).equals(PNG_SIGNATURE), `${p.key}: ${file} is a PNG by content`);
+      assert.ok(file.endsWith(".webp") ? isWebP(serverPhoto) : serverPhoto.subarray(0, 8).equals(PNG_SIGNATURE), `${p.key}: ${file} matches its format`);
       assert.ok(serverPhoto.equals(appPhoto), `${p.key}: ${file} is identical in the backend and the app`);
     }
   }
@@ -87,17 +89,17 @@ test("every fixture has valid PNG photos in the backend and app, and the files a
 
 test("the app's static photo map covers every fixture photo", () => {
   const source = fs.readFileSync(APP_LOADER, "utf8");
-  const mapped = [...source.matchAll(/require\("\.\.\/assets\/profiles\/([a-z-]+)\.png"\)/g)].map((m) => m[1]);
-  const expected = profiles.flatMap((p) => (p.photo_files || [`${p.key}.png`]).map((file) => file.slice(0, -4)));
+  const mapped = [...source.matchAll(/require\("\.\.\/assets\/profiles\/([a-z-]+\.(?:png|webp))"\)/g)].map((m) => m[1]);
+  const expected = profiles.flatMap((p) => p.photo_files || [`${p.key}.png`]);
   assert.deepEqual([...mapped].sort(), expected.sort());
 });
 
 test("photos without a catalog entry are only the documented, deliberately kept orphans", () => {
   const expectedFiles = new Set(profiles.flatMap((p) => p.photo_files || [`${p.key}.png`]));
   for (const [label, dir] of [["backend", SERVER_PHOTOS], ["app", APP_PHOTOS]]) {
-    const orphans = fs.readdirSync(dir).filter((f) => f.endsWith(".png")).map((f) => f.slice(0, -4)).filter((k) => !expectedFiles.has(`${k}.png`));
-    for (const k of orphans) {
-      assert.ok(KNOWN_ORPHAN_PHOTOS.includes(k), `${label}: ${k}.png is not in the catalog and not in KNOWN_ORPHAN_PHOTOS`);
+    const orphans = fs.readdirSync(dir).filter((f) => /\.(png|webp)$/.test(f) && !expectedFiles.has(f));
+    for (const file of orphans) {
+      assert.ok(KNOWN_ORPHAN_PHOTOS.some((key) => file === `${key}.png`), `${label}: ${file} is not in the catalog and not in KNOWN_ORPHAN_PHOTOS`);
     }
   }
   const backendFiles = new Set(fs.readdirSync(SERVER_PHOTOS));

@@ -28,7 +28,7 @@ const FAQS: FaqItem[] = [
   },
   {
     question: "How do I manage notifications?",
-    answer: "Manage push notifications directly under Profile > Notifications."
+    answer: "Manage notifications, quiet mode, message previews, and browser alerts directly under Profile > Notification settings."
   }
 ];
 

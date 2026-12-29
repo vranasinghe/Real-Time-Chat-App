@@ -102,6 +102,12 @@ export function openWithKey(key: Uint8Array, sealed: Uint8Array, context: string
 export const messageContext = (message: { match_id: string; sender_id: string; kind: string; client_id: string }) =>
   JSON.stringify(["dateza-message", message.match_id, message.sender_id, message.kind, message.client_id]);
 
+/** Versioned authenticated context for an edited message (edit_version >= 1). Prevents rollback/replay. */
+export const messageEditContext = (
+  message: { match_id: string; sender_id: string; kind: string; client_id: string },
+  editVersion: number
+) => JSON.stringify(["dateza-message-edit", message.match_id, message.sender_id, message.kind, message.client_id, editVersion]);
+
 /** A note sent with a like exists before there is a match. */
 export const noteContext = (senderId: string, recipientId: string) => JSON.stringify(["dateza-note", senderId, recipientId]);
 
@@ -137,6 +143,7 @@ export const revealKey = (conversation: Uint8Array, envelope: Envelope) => toBas
 // ---- Photos ---------------------------------------------------------------------------
 
 const PHOTO_CONTEXT = "dateza-photo";
+const VOICE_CONTEXT = "dateza-voice-v1";
 
 /** Locks a photo with a new key. The key travels inside the encrypted message. */
 export function sealPhoto(photo: Uint8Array, random: RandomBytes): { key: string; sealed: Uint8Array } {
@@ -145,6 +152,14 @@ export function sealPhoto(photo: Uint8Array, random: RandomBytes): { key: string
 }
 
 export const openPhoto = (key: string, sealed: Uint8Array) => openWithKey(fromBase64Url(key), sealed, PHOTO_CONTEXT);
+
+/** Locks a voice note with a fresh per-attachment key using a dedicated voice AAD domain. */
+export function sealVoice(audio: Uint8Array, random: RandomBytes): { key: string; sealed: Uint8Array } {
+  const key = random(KEY_BYTES);
+  return { key: toBase64Url(key), sealed: sealWithKey(key, audio, VOICE_CONTEXT) };
+}
+
+export const openVoice = (key: string, sealed: Uint8Array) => openWithKey(fromBase64Url(key), sealed, VOICE_CONTEXT);
 
 // ---- Recovery code ----------------------------------------------------------------------
 

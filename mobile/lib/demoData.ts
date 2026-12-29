@@ -22,32 +22,6 @@ export const DEMO_USER: Profile = {
   is_online: true,
 };
 
-const p = (
-  id: string,
-  name: string,
-  birthdate: string,
-  gender: string,
-  looking_for: string,
-  bio: string,
-  height_cm: number,
-  interests: string[],
-  photo: string,
-  is_online: boolean,
-  match_percent: number
-): Profile => ({
-  id,
-  name,
-  birthdate,
-  gender,
-  looking_for,
-  bio,
-  height_cm,
-  interests,
-  photos: [photo],
-  is_online,
-  match_percent,
-});
-
 export const DEMO_PROFILES: Profile[] = [
   ...SHOWCASE_PROFILES,
 ];

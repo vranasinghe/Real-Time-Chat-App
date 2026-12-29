@@ -32,7 +32,7 @@ function audit(pkg, omitDev) {
 }
 
 const report = {};
-for (const pkg of ["backend", "mobile"]) report[pkg] = { all: audit(pkg, false), production: audit(pkg, true) };
+for (const pkg of ["backend", "mobile", "admin"]) report[pkg] = { all: audit(pkg, false), production: audit(pkg, true) };
 
 if (asJson) {
   console.log(JSON.stringify(report, null, 2));

@@ -3,13 +3,17 @@ const crypto = require("crypto");
 const db = require("./db");
 const logger = require("./logger");
 const { authenticateToken } = require("./auth");
-const { emitToMatch } = require("./realtime");
+const { emitToMatch, emitToUsers } = require("./realtime");
 const eligibility = require("./eligibility");
 
 const { visibleTo } = require("./demoAudience");
 const { canConnect, lockPair } = require("./memberSafety");
 const { publicKeysSql, refuseContent } = require("./encryptionKeys");
 const { maxEnvelopeLength } = require("./messageEnvelope");
+const { toPublicProfile, AGE_YEARS } = require("./profiles");
+const { recordServerOutcome } = require("./recommendationEvents");
+const { maybeRecordSwipeBurst } = require("./safety/riskEngine");
+const { enqueueNotification } = require("./notifications/service");
 
 const router = express.Router();
 
@@ -59,22 +63,53 @@ router.post("/", authenticateToken, eligibility.requireEligible, async (req, res
         if (refused) return { refused };
       }
 
-      await q(
+      const saved = await q(
         `INSERT INTO swipes (swiper_id, swipee_id, direction, message, encrypted)
          VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (swiper_id, swipee_id)
-         DO UPDATE SET direction = EXCLUDED.direction, message = EXCLUDED.message, encrypted = EXCLUDED.encrypted`,
+         DO UPDATE SET direction = EXCLUDED.direction, message = EXCLUDED.message, encrypted = EXCLUDED.encrypted
+         RETURNING (xmax = 0) AS is_new`, // xmax is 0 only on a row this statement inserted
         [swiper_id, swipee_id, direction, message, encrypted]
       );
 
+      // Authoritative recommendation outcome telemetry (consent-aware, demo-separated, zero message content)
+      await recordServerOutcome(q, {
+        actorId: swiper_id,
+        candidateId: swipee_id,
+        eventType: direction,
+        recommendationVersion: req.body?.recommendation_version,
+        rankPosition: req.body?.rank_position,
+        compatibilityScore: req.body?.compatibility_score,
+        isDemo: Boolean(req.account?.is_demo),
+      });
+
+      if (!req.account?.is_demo) {
+        await maybeRecordSwipeBurst(q, swiper_id);
+      }
+
       if (direction !== "like" && direction !== "super") return { activeMatch: null };
 
-      const mutual = await q(
-        `SELECT direction, message, encrypted FROM swipes
-         WHERE swiper_id = $1 AND swipee_id = $2 AND (direction = 'like' OR direction = 'super')`,
+      const theirs = await q(
+        "SELECT direction, message, encrypted FROM swipes WHERE swiper_id = $1 AND swipee_id = $2",
         [swipee_id, swiper_id]
       );
-      if (mutual.rows.length === 0) return { activeMatch: null };
+      // Announce a like only the first time, and only to someone who has not swiped yet: exactly the likes
+      // their Likes You list shows. Otherwise swiping again and again would send a notification each time.
+      if (theirs.rows.length === 0) {
+        let likeNotif = null;
+        if (saved.rows[0].is_new) {
+          likeNotif = await enqueueNotification(q, {
+            userId: swipee_id,
+            type: "new_like",
+            actorId: swiper_id,
+            entityId: swiper_id,
+            deepLink: "/(tabs)/likes",
+            dedupeKey: `like:${swiper_id}:${swipee_id}`,
+          });
+        }
+        return { activeMatch: null, announceLike: saved.rows[0].is_new, notifs: likeNotif ? [{ userId: swipee_id, notif: likeNotif }] : [] };
+      }
+      if (theirs.rows[0].direction === "pass") return { activeMatch: null };
 
       // Sort user_a and user_b to ensure clean keys
       const user_a = swiper_id < swipee_id ? swiper_id : swipee_id;
@@ -91,6 +126,24 @@ router.post("/", authenticateToken, eligibility.requireEligible, async (req, res
       if (inserted.rows.length === 0) return { activeMatch: null }; // already matched
 
       const match = inserted.rows[0];
+      await recordServerOutcome(q, {
+        actorId: swiper_id,
+        candidateId: swipee_id,
+        eventType: "mutual_match",
+        recommendationVersion: req.body?.recommendation_version,
+        rankPosition: req.body?.rank_position,
+        compatibilityScore: req.body?.compatibility_score,
+        isDemo: Boolean(req.account?.is_demo),
+        eventKey: `match:${match.id}:${swiper_id}`,
+      });
+      await recordServerOutcome(q, {
+        actorId: swipee_id,
+        candidateId: swiper_id,
+        eventType: "mutual_match",
+        recommendationVersion: req.body?.recommendation_version,
+        isDemo: Boolean(req.account?.is_demo),
+        eventKey: `match:${match.id}:${swipee_id}`,
+      });
       // The fictional Ivy showcase shares her sample album only with a mutual match.
       await q(
         `INSERT INTO private_photo_shares (match_id, owner_id)
@@ -101,25 +154,63 @@ router.post("/", authenticateToken, eligibility.requireEligible, async (req, res
          ON CONFLICT DO NOTHING`,
         [match.id, swipee_id]
       );
-      const other = await q("SELECT id, name, photos, birthdate, bio, is_online, " + publicKeysSql("p.id") + " AS public_keys FROM profiles p WHERE id = $1", [swipee_id]);
+      const other = await q(
+        `SELECT id, name, photos, ${AGE_YEARS} AS age, bio, is_online, city, privacy_settings, ${publicKeysSql("p.id")} AS public_keys FROM profiles p WHERE id = $1`,
+        [swipee_id]
+      );
 
       // Opening messages from the swipe notes, the older note first
-      if (mutual.rows[0].message) {
-        await q("INSERT INTO messages (match_id, sender_id, body, encrypted) VALUES ($1, $2, $3, $4)", [match.id, swipee_id, mutual.rows[0].message, mutual.rows[0].encrypted]);
+      if (theirs.rows[0].message) {
+        await q("INSERT INTO messages (match_id, sender_id, body, encrypted) VALUES ($1, $2, $3, $4)", [match.id, swipee_id, theirs.rows[0].message, theirs.rows[0].encrypted]);
       }
       if (message) {
         await q("INSERT INTO messages (match_id, sender_id, body, encrypted) VALUES ($1, $2, $3, $4)", [match.id, swiper_id, message, encrypted]);
       }
 
-      return { match, activeMatch: other.rows.length ? { match, profile: other.rows[0] } : null };
+      const [nSwiper, nSwipee] = await Promise.all([
+        enqueueNotification(q, {
+          userId: swiper_id,
+          type: "new_match",
+          actorId: swipee_id,
+          actorName: other.rows[0]?.name || null,
+          entityId: match.id,
+          deepLink: `/chat-thread?matchId=${encodeURIComponent(match.id)}`,
+          dedupeKey: `match:${match.id}:${swiper_id}`,
+          metadata: { match_id: match.id },
+        }),
+        enqueueNotification(q, {
+          userId: swipee_id,
+          type: "new_match",
+          actorId: swiper_id,
+          actorName: req.account?.name || null,
+          entityId: match.id,
+          deepLink: `/chat-thread?matchId=${encodeURIComponent(match.id)}`,
+          dedupeKey: `match:${match.id}:${swipee_id}`,
+          metadata: { match_id: match.id },
+        }),
+      ]);
+      const notifs = [];
+      if (nSwiper) notifs.push({ userId: swiper_id, notif: nSwiper });
+      if (nSwipee) notifs.push({ userId: swipee_id, notif: nSwipee });
+
+      return { match, activeMatch: other.rows.length ? { match, profile: toPublicProfile(other.rows[0]) } : null, notifs };
     });
 
     if (outcome.refused) return res.status(outcome.refused.status).json(outcome.refused.data);
     if (outcome.unavailable) return res.status(404).json({ error: "That profile no longer exists" });
 
     // Tell both people only after the transaction committed
+    const io = req.app.get("socketio");
     if (outcome.match) {
-      emitToMatch(req.app.get("socketio"), outcome.match, "match_created", { match_id: outcome.match.id });
+      emitToMatch(io, outcome.match, "match_created", { match_id: outcome.match.id });
+    } else if (outcome.announceLike) {
+      emitToUsers(io, [swipee_id], "like_received", {
+        from_user_id: swiper_id,
+        direction,
+      });
+    }
+    for (const item of outcome.notifs || []) {
+      emitToUsers(io, [item.userId], "notification_created", item.notif);
     }
 
     res.status(200).json({ success: true, activeMatch: outcome.activeMatch });

@@ -1,12 +1,40 @@
 // Shared data shapes (mirror the backend API). Used by the store, screens and components.
 
-export type MessageStatus = "sending" | "sent" | "failed";
+export type MessageStatus = "pending" | "sending" | "sent" | "failed";
+
+export interface MessageReaction {
+  user_id: string;
+  emoji: string;
+  updated_at?: string;
+}
+
+export interface PrivacySettings {
+  show_online_status: boolean;
+  show_city: boolean;
+  discoverable: boolean;
+  read_receipts: boolean;
+  recommendation_personalization?: boolean;
+  stories_matches_only?: boolean;
+  allow_calls?: boolean;
+  call_relay_only?: boolean;
+}
+
+export interface VerificationSummary {
+  email_verified: boolean;
+  identity_status: "unverified" | "pending" | "verified" | "failed";
+  age_assurance_status: "self_declared" | "pending" | "verified" | "failed";
+  identity_verified_at: string | null;
+  age_assured_at: string | null;
+  provider_configured: boolean;
+  verified_badge_eligible: boolean;
+  self_declared_age_only: boolean;
+}
 
 export interface Profile {
   id: string;
   email?: string;
   name: string;
-  birthdate: string;
+  birthdate?: string;
   age?: number;
   city?: string | null;
   languages?: string[];
@@ -22,6 +50,10 @@ export interface Profile {
   demo_persona?: "alex" | "elena" | null;
   demo_expires_at?: string;
   match_percent?: number;
+  compatibility_score?: number;
+  shared_interests?: string[];
+  recommendation_reasons?: string[];
+  recommendation_version?: string;
   /** Read it with readNote (lib/e2ee): it is locked when swipe_message_encrypted is true. */
   swipe_message?: string;
   swipe_message_encrypted?: boolean | null;
@@ -29,9 +61,12 @@ export interface Profile {
   public_keys?: string[];
   // Account state, as computed by the server for the signed-in member (never trust the client's own idea of it)
   status?: string;
+  deactivated?: boolean;
   email_verified?: boolean;
   profile_completed_at?: string | null;
   relationship_intention?: string | null;
+  privacy_settings?: PrivacySettings;
+  verification?: VerificationSummary;
   eligibility?: Eligibility;
 }
 
@@ -73,10 +108,21 @@ export interface Message {
   encrypted?: boolean;
   /** The upload behind a photo message */
   media_id?: string | null;
-  kind: "text" | "image" | "location";
+  /** The encrypted upload behind a voice message */
+  voice_note_id?: string | null;
+  voice_duration_ms?: number | null;
+  kind: "text" | "image" | "voice" | "location";
   created_at: string;
   status?: MessageStatus; // Only set on the sender's device
   expires_at?: string | null;
+  reply_to_message_id?: number | null;
+  edited_at?: string | null;
+  edit_version?: number;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
+  pinned_at?: string | null;
+  pinned_by?: string | null;
+  reactions?: MessageReaction[];
 }
 
 export interface LiveDemoPersona {

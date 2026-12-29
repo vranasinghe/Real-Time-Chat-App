@@ -13,6 +13,8 @@ import {
   Camera
 } from "lucide-react-native";
 import { useAppStore, Profile, Story } from "@/lib/store";
+import { useReadMessage } from "@/lib/e2ee/hooks";
+import { buildAccountNotifications, useNotificationStore } from "@/lib/notificationStore";
 import { SwipeDeck } from "@/components/SwipeDeck";
 import { DiscoveryFilterDialog } from "@/components/DiscoveryFilterDialog";
 import { ProfileDetailsModal } from "@/components/ProfileDetailsModal";
@@ -41,18 +43,39 @@ export default function DiscoveryScreen() {
     user, 
     isDemo,
     profiles, 
+    discoveryLoading,
+    discoveryError,
+    discoveryHasMore,
+    matches,
+    messages,
+    likesYou,
     swipes, 
     recordSwipe, 
     activeMatch, 
     resetSwipes, 
     fetchDiscoveryProfiles, 
+    loadMoreDiscoveryProfiles,
+    recordRecommendationImpression,
     stories,
     addStory,
     deleteStory,
     fetchStories,
   } = useAppStore();
 
-  const [unreadNotifications, setUnreadNotifications] = useState(true);
+  const readMessage = useReadMessage();
+  const notifAccountState = useNotificationStore((s) => s.getAccountState(user?.id));
+  const unreadNotificationCount = useMemo(
+    () =>
+      buildAccountNotifications({
+        user,
+        matches,
+        messages,
+        likesYou,
+        readMessage,
+        accountState: notifAccountState,
+      }).filter((n) => n.unread).length,
+    [user, matches, messages, likesYou, readMessage, notifAccountState]
+  );
   const [showFilters, setShowFilters] = useState(false);
   const [icebreakerModalVisible, setIcebreakerModalVisible] = useState(false);
   const [icebreakerText, setIcebreakerText] = useState("");
@@ -269,6 +292,15 @@ export default function DiscoveryScreen() {
     return !hasSwiped && p.id !== user?.id;
   });
 
+  const topCandidate = feedProfiles[0];
+  const topCandidateId = topCandidate?.id;
+  const topCandidateRank = topCandidateId ? profiles.findIndex((p) => p.id === topCandidateId) : -1;
+  useEffect(() => {
+    if (topCandidate && topCandidateRank >= 0) {
+      recordRecommendationImpression(topCandidate, topCandidateRank);
+    }
+  }, [topCandidate, topCandidateId, topCandidateRank, recordRecommendationImpression]);
+
   const handleSwipe = async (
     profile: Profile,
     direction: "like" | "pass" | "super"
@@ -331,13 +363,24 @@ export default function DiscoveryScreen() {
           {/* Bell right side */}
           <Pressable
             onPress={() => {
-              setUnreadNotifications(false);
               router.push("/notifications");
             }}
             style={styles.bellBtn}
+            accessibilityRole="button"
+            accessibilityLabel={
+              unreadNotificationCount > 0
+                ? `Notifications, ${unreadNotificationCount} unread`
+                : "Notifications"
+            }
           >
             <Bell size={20} color="#FFFFFF" strokeWidth={1.8} />
-            {unreadNotifications && <View style={styles.bellDot} />}
+            {unreadNotificationCount > 0 && (
+              <View style={styles.bellBadge}>
+                <Text style={styles.bellBadgeText}>
+                  {unreadNotificationCount > 9 ? "9+" : unreadNotificationCount}
+                </Text>
+              </View>
+            )}
           </Pressable>
         </View>
 
@@ -417,7 +460,15 @@ export default function DiscoveryScreen() {
         <View style={styles.deckWrapper}>
           <SwipeDeck
             profiles={feedProfiles}
-            onSwipe={handleSwipe}
+            loading={discoveryLoading}
+            error={discoveryError}
+            onRetry={() => void fetchDiscoveryProfiles()}
+            onSwipe={(profile, direction) => {
+              void handleSwipe(profile, direction);
+              if (feedProfiles.length <= 4 && discoveryHasMore && !discoveryLoading) {
+                void loadMoreDiscoveryProfiles();
+              }
+            }}
             onMessagePress={handleMessagePress}
             onViewProfile={setViewedProfile}
             onReset={resetSwipes}
@@ -744,16 +795,25 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  bellDot: {
+  bellBadge: {
     position: "absolute",
-    top: 9,
-    right: 9,
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+    top: -4,
+    right: -4,
+    minWidth: 19,
+    height: 19,
+    paddingHorizontal: 5,
+    borderRadius: 10,
     backgroundColor: "#FF2E6E",
-    borderWidth: 1.5,
+    borderWidth: 2,
     borderColor: "#0E0720",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  bellBadgeText: {
+    color: "#FFFFFF",
+    fontSize: 10,
+    fontWeight: "700",
+    lineHeight: 12,
   },
 
   /* Search */
