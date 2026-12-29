@@ -117,3 +117,16 @@ test("no migration in the migrations directory is destructive (a hosted deploy c
   const destructive = s.orderMigrationFiles(fs.readdirSync(MIGRATIONS)).filter((f) => s.classifyMigration(fs.readFileSync(path.join(MIGRATIONS, f), "utf8")).destructive);
   assert.deepEqual(destructive, [], "a destructive change needs an explicit, reviewed exception to this test");
 });
+
+test("hosted startup permits only the exact Cloudinary check replacements", () => {
+  const file = "035_cloudinary_storage.sql";
+  const sql = fs.readFileSync(path.join(MIGRATIONS, file), "utf8");
+  assert.equal(s.assertMigrationAllowed({ file, sql, databaseUrl: REMOTE, env: PROD }).allowed, true);
+  for (const changed of [
+    sql.replace("'s3','cloudinary'", "'cloudinary'"),
+    sql + "\nALTER TABLE images DROP COLUMN data;",
+    sql.replace("DROP CONSTRAINT IF EXISTS images_storage_driver_check", "DROP CONSTRAINT IF EXISTS another_check"),
+  ]) {
+    assert.throws(() => s.assertMigrationAllowed({ file, sql: changed, databaseUrl: REMOTE, env: PROD }), s.MigrationSafetyError);
+  }
+});

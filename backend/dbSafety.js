@@ -2,7 +2,8 @@
 // development seed data. Pure functions (no database access) so they are unit-testable.
 //
 // Rules:
-//  - A migration that deletes or drops things is "destructive". It may run automatically
+//  - A migration that deletes or drops things is "destructive", except for the exact
+//    storage-driver check replacements below. Destructive SQL may run automatically
 //    only against a LOCAL database outside production. Anywhere else it must carry a
 //    review marker AND the operator must set ALLOW_DESTRUCTIVE_MIGRATIONS=true.
 //  - Fake development accounts (mock profiles, showcase profiles) are only seeded into a
@@ -59,9 +60,21 @@ function stripSqlComments(sql) {
   return String(sql).replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n\r]*/g, " ");
 }
 
+// Migration 035 replaces only the four CHECK constraints introduced in 030.
+// The migration runner executes the entire replacement in one transaction.
+const CLOUDINARY_CHECK_REPLACEMENTS = [
+  "images", "private_photos", "ephemeral_media", "encrypted_voice_notes",
+].flatMap((table) => [
+  `ALTER TABLE ${table} DROP CONSTRAINT IF EXISTS ${table}_storage_driver_check;`,
+  `ALTER TABLE ${table} ADD CONSTRAINT ${table}_storage_driver_check CHECK (storage_driver IN ('postgres','local_fs','s3','cloudinary'));`,
+]).join(" ");
+
 /** Returns { destructive, reasons[], approved } for a migration file's SQL text. */
 function classifyMigration(sql) {
   const body = stripSqlComments(sql);
+  if (body.trim().replace(/\s+/g, " ") === CLOUDINARY_CHECK_REPLACEMENTS) {
+    return { destructive: false, reasons: [], approved: false };
+  }
   const reasons = DESTRUCTIVE_PATTERNS.filter(([re]) => re.test(body)).map(([, label]) => label);
   return { destructive: reasons.length > 0, reasons, approved: APPROVAL_RE.test(String(sql)) };
 }

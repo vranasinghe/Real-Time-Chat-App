@@ -5,6 +5,7 @@
 process.env.JWT_SECRET = process.env.JWT_SECRET || "demo-session-test-secret-demo-session-test-123";
 process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://nobody:nobody@127.0.0.1:1/none"; // never connected to
 process.env.DEMO_LOGIN_ENABLED = "true";
+process.env.OBJECT_STORAGE_DRIVER = "postgres"; // Keep the database-free demo tests off external storage.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
